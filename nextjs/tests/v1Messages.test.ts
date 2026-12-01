@@ -91,4 +91,17 @@ describe('GET /api/v1/messages', () => {
     expect(filter.userId).toBe('u1');
     expect(filter.$or).toEqual([{ from: '919876543210' }, { to: '919876543210' }]);
   });
+
+  it('includes document filenames and can resume within the same timestamp', async () => {
+    const previousId = '100000000000000000000001';
+    const nextId = '100000000000000000000002';
+    const since = '2026-09-01T10:00:00.000Z';
+    find.mockReturnValue(chain([row({ _id: nextId, type: 'document', filename: 'Print.cdr' })]));
+    const response = await GET(get(`?phone=919876543210&direction=outgoing&since=${since}&afterId=${previousId}`));
+    const filter = find.mock.calls[0][0];
+    expect(filter).toMatchObject({ direction: 'outgoing', $or: [{ from: '919876543210' }, { to: '919876543210' }] });
+    expect(filter.$and[0].$or[1].createdAt.toISOString()).toBe(since);
+    expect(String(filter.$and[0].$or[1]._id.$gt)).toBe(previousId);
+    expect(await response.json()).toMatchObject({ nextAfterId: nextId, data: [{ filename: 'Print.cdr' }] });
+  });
 });

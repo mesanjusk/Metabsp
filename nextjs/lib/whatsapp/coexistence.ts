@@ -234,6 +234,7 @@ const saveCoexistenceMessage = async ({
   direction,
   source,
   isHistorical,
+  threadPhone = '',
 }: {
   account: any;
   accessToken?: string;
@@ -242,6 +243,7 @@ const saveCoexistenceMessage = async ({
   direction: 'incoming' | 'outgoing';
   source: string;
   isHistorical: boolean;
+  threadPhone?: string;
 }) => {
   const parsed: any = parseIncoming(msg);
   if (!parsed) return { saved: false as const, isDuplicate: false };
@@ -258,7 +260,7 @@ const saveCoexistenceMessage = async ({
     whatsappAccountId: account?._id,
     fromMe: outgoing,
     from: String(msg?.from || (outgoing ? businessPhone : '')),
-    to: String(msg?.to || (outgoing ? '' : businessPhone)),
+    to: normalizePhone(msg?.to || (outgoing ? threadPhone : businessPhone)),
     message: parsed.message,
     body: parsed.message,
     text: parsed.type === 'text' ? parsed.message : '',
@@ -268,6 +270,7 @@ const saveCoexistenceMessage = async ({
     direction,
     messageId: String(msg?.id || ''),
     type: parsed.type,
+    ...(parsed.type === 'document' ? { filename: String(msg?.document?.filename || '').trim().slice(0, 500) } : {}),
     mediaId: parsed.mediaId,
     interactiveId: parsed.interactiveId || '',
     source,
@@ -379,6 +382,7 @@ export const processHistoryChunks = async (chunks: CoexistenceEvents['historyChu
             direction,
             source: 'coexistence_history',
             isHistorical: true,
+            threadPhone,
           });
           if (result.saved && !result.isDuplicate) imported += 1;
         }

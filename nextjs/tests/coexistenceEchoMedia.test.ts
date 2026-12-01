@@ -100,6 +100,17 @@ beforeEach(() => {
 });
 
 describe('coexistence — echoed media', () => {
+  it('stores the original document name and canonical recipient', async () => {
+    parsed = { type: 'document', message: 'media-doc', mediaId: 'media-doc', interactiveId: '' };
+    await processEchoes(echoOf({
+      id: 'wamid.echo-document', to: '+91 99999 99999', document: { filename: 'Print.cdr' },
+    }) as any);
+
+    expect(messageCreate).toHaveBeenCalledWith(expect.objectContaining({
+      direction: 'outgoing', to: '919999999999', type: 'document', filename: 'Print.cdr',
+    }));
+  });
+
   it('mirrors an echoed image and records the URL on the message', async () => {
     await processEchoes(echoOf({ id: 'wamid.echo-1', type: 'image', to: '919999999999' }) as any);
 
