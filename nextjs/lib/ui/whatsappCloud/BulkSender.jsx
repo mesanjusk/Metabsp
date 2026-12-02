@@ -17,7 +17,7 @@ import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import { toast } from '@/lib/ui/components/Toast';
 import { parseApiError } from '@/lib/api/parseApiError';
 import { parseContactsFromRows, parseTabularFile } from '@/lib/client/importParsers';
-import { whatsappCloudService } from '@/lib/client/services/whatsappCloudService';
+import { whatsappCloudService, prepareTemplateSendComponents } from '@/lib/client/services/whatsappCloudService';
 import TemplateSelector from './TemplateSelector';
 
 const splitNumbers = (rawValue) =>
@@ -138,13 +138,14 @@ export default function BulkSender({ standalone, search }) {
     setProgress({ total: numbers.length, processed: 0, success: 0, failed: 0 });
 
     try {
+      const components = messageType === 'template' ? await prepareTemplateSendComponents(template) : [];
       const response = await whatsappCloudService.sendBroadcast({
         recipients: numbers,
         messageType,
         text: messageType === 'text' ? messageText.trim() : undefined,
         templateName: messageType === 'template' ? template.name : undefined,
         language: messageType === 'template' ? template.language : undefined,
-        components: [],
+        components,
         scheduleAt: scheduledIso,
       });
 
