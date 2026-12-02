@@ -20,7 +20,7 @@ import { parseApiError } from '@/lib/api/parseApiError';
 import { useTemplates } from '@/lib/ui/hooks/useTemplates';
 
 const CATEGORIES = ['UTILITY', 'MARKETING', 'AUTHENTICATION'];
-const initialForm = { name: '', category: 'UTILITY', language: 'en_US', header: '', body: '', footer: '' };
+const initialForm = { name: '', category: 'UTILITY', language: 'en_US', header: '', headerFormat: 'NONE', body: '', footer: '' };
 
 // Meta rejects templates with {{n}} variables unless an example value is
 // supplied for each one (example.body_text / example.header_text) — without
@@ -34,12 +34,13 @@ const countVariables = (text) => {
 export default function CreateTemplateForm() {
   const [form, setForm] = useState(initialForm);
   const [bodyExamples, setBodyExamples] = useState([]);
+  const [media, setMedia] = useState(null);
   const [headerExample, setHeaderExample] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const { refetchTemplates } = useTemplates();
 
   const bodyVariableCount = useMemo(() => countVariables(form.body), [form.body]);
-  const headerHasVariable = useMemo(() => countVariables(form.header) > 0, [form.header]);
+  const headerHasVariable = useMemo(() => form.headerFormat === 'TEXT' && countVariables(form.header) > 0, [form.header, form.headerFormat]);
 
   const updateField = (field) => (event) => setForm((prev) => ({ ...prev, [field]: event.target.value }));
   const updateBodyExample = (index) => (event) =>
@@ -66,22 +67,32 @@ export default function CreateTemplateForm() {
       return;
     }
 
+    const mediaHeader = ['IMAGE', 'VIDEO', 'DOCUMENT'].includes(form.headerFormat);
+    if (mediaHeader && !media) { toast.error('Attach a sample file for Meta approval.'); return; }
     try {
       setIsSubmitting(true);
-      await whatsappCloudService.createTemplate({
+      const payload = {
         name: form.name.trim(),
         category: form.category,
         language: form.language,
-        header: form.header.trim(),
+        headerFormat: form.headerFormat,
+        header: form.headerFormat === 'TEXT' ? form.header.trim() : '',
         headerExample: headerExample.trim(),
         body: form.body.trim(),
         bodyExamples: bodyExamples.slice(0, bodyVariableCount).map((v) => v.trim()),
         footer: form.footer.trim(),
-      });
+      };
+      if (mediaHeader) {
+        const data = new FormData();
+        data.append('template', JSON.stringify(payload));
+        data.append('media', media);
+        await whatsappCloudService.createTemplate(data);
+      } else await whatsappCloudService.createTemplate(payload);
       toast.success('Template submitted to Meta for approval.');
       setForm(initialForm);
       setBodyExamples([]);
       setHeaderExample('');
+      setMedia(null);
       refetchTemplates();
     } catch (error) {
       toast.error(parseApiError(error, 'Failed to create template.'));
@@ -118,7 +129,7 @@ export default function CreateTemplateForm() {
               labelId="template-category-label"
               label="Category"
               value={form.category}
-              onChange={updateField('category')}
+              onChange={(event) => { updateField('category')(event); if (event.target.value === 'AUTHENTICATION') { setForm((prev) => ({ ...prev, headerFormat: 'NONE' })); setMedia(null); } }}
             >
               {CATEGORIES.map((category) => (
                 <MenuItem key={category} value={category}>{category}</MenuItem>
@@ -137,13 +148,31 @@ export default function CreateTemplateForm() {
           />
         </Stack>
 
-        <TextField
+        <FormControl fullWidth disabled={isSubmitting}>
+          <InputLabel id="header-format-label">Header type</InputLabel>
+          <Select labelId="header-format-label" label="Header type" value={form.headerFormat}
+            onChange={(event) => { updateField('headerFormat')(event); setMedia(null); setHeaderExample(''); }}>
+            {['NONE', 'TEXT', ...(form.category === 'AUTHENTICATION' ? [] : ['IMAGE', 'VIDEO', 'DOCUMENT'])].map((format) => <MenuItem key={format} value={format}>{format}</MenuItem>)}
+          </Select>
+        </FormControl>
+        {['IMAGE', 'VIDEO', 'DOCUMENT'].includes(form.headerFormat) && (
+          <Stack spacing={1}>
+            <Button component="label" variant="outlined" disabled={isSubmitting} sx={{ alignSelf: 'flex-start' }}>
+              Attach sample media
+              <input hidden type="file" accept={{ IMAGE: 'image/jpeg,image/png', VIDEO: 'video/mp4', DOCUMENT: 'application/pdf' }[form.headerFormat]}
+                onChange={(event) => { setMedia(event.target.files?.[0] || null); event.target.value = ''; }} />
+            </Button>
+            {media && <Stack direction="row" alignItems="center" spacing={1}><Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{media.name}</Typography><Button disabled={isSubmitting} onClick={() => setMedia(null)}>Remove</Button></Stack>}
+            <Typography variant="caption" color="text.secondary">Sample for Meta review only. Attach the actual customer file when sending the approved template.</Typography>
+          </Stack>
+        )}
+        {form.headerFormat === 'TEXT' && <TextField
           label="Header (optional)"
           value={form.header}
           onChange={updateField('header')}
           placeholder="Order Confirmed"
           disabled={isSubmitting}
-        />
+        />}
 
         {headerHasVariable && (
           <TextField
