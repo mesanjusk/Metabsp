@@ -138,7 +138,7 @@ export default function BulkSender({ standalone, search }) {
     setProgress({ total: numbers.length, processed: 0, success: 0, failed: 0 });
 
     try {
-      const components = messageType === 'template' ? await prepareTemplateSendComponents(template) : [];
+      const components = messageType === 'template' ? await prepareTemplateSendComponents(template, { scheduled: Boolean(scheduledIso) }) : [];
       const response = await whatsappCloudService.sendBroadcast({
         recipients: numbers,
         messageType,
