@@ -1,7 +1,7 @@
 import apiClient from '@/lib/api/client';
 import { buildTemplateComponentsForSend, templateMediaType } from './templateSendComponents';
 
-export async function prepareTemplateSendComponents(template) {
+export async function prepareTemplateSendComponents(template, { scheduled = false } = {}) {
   const type = templateMediaType(template);
   let media;
   if (type) {
@@ -10,6 +10,7 @@ export async function prepareTemplateSendComponents(template) {
     const form = new FormData();
     form.append('file', file);
     form.append('type', type);
+    form.append('scheduled', String(scheduled));
     const response = await apiClient.post('/api/whatsapp/templates/media', form, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120000 });
     media = response?.data?.data;
   }

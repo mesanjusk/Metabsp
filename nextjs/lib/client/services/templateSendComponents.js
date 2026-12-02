@@ -7,8 +7,8 @@ export function buildTemplateComponentsForSend(template, media) {
   const components = [];
   const type = templateMediaType(template);
   if (type) {
-    if (media?.type !== type || !media?.link) throw new Error('A matching media attachment is required.');
-    components.push({ type: 'header', parameters: [{ type, [type]: { link: media.link, ...(type === 'document' && media.filename ? { filename: media.filename } : {}) } }] });
+    if (media?.type !== type || (!media?.link && !media?.id)) throw new Error('A matching media attachment is required.');
+    components.push({ type: 'header', parameters: [{ type, [type]: { ...(media.id ? { id: media.id } : { link: media.link }), ...(type === 'document' && media.filename ? { filename: media.filename } : {}) } }] });
   }
   const matches = Array.from(String(template?.body || '').matchAll(/\{\{(\d+)\}\}/g), m => Number(m[1]));
   const count = Math.max(0, ...matches);
