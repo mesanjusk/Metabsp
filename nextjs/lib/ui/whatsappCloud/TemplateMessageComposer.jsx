@@ -4,7 +4,7 @@ import { useState } from 'react';
 import SendRoundedIcon from '@mui/icons-material/SendRounded';
 import { Button, Stack } from '@mui/material';
 import { toast } from '@/lib/ui/components/Toast';
-import { buildTemplatePayload, whatsappCloudService } from '@/lib/client/services/whatsappCloudService';
+import { prepareTemplateSendComponents, whatsappCloudService } from '@/lib/client/services/whatsappCloudService';
 import { parseApiError } from '@/lib/api/parseApiError';
 import TemplateSelector from './TemplateSelector';
 import PropTypes from 'prop-types';
@@ -33,14 +33,7 @@ export default function TemplateMessageComposer({
     try {
       setIsSending(true);
       await whatsappCloudService.sendTemplateMessage(
-        buildTemplatePayload({
-          to: recipient.trim(),
-          template: {
-            name: template.name,
-            language: template.language,
-            parameters: template.parameters || [],
-          },
-        }),
+        { to: recipient.trim(), template_name: template.name, language: template.language, components: await prepareTemplateSendComponents(template) },
       );
       toast.success('Template sent successfully.');
       setTemplate(null);
