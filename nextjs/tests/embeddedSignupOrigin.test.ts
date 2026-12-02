@@ -183,3 +183,18 @@ describe('Embedded Signup postMessage origin', () => {
     await expect(pending).resolves.toMatch(/timed out/i);
   });
 });
+
+
+describe('Embedded Signup portfolio errors', () => {
+  it('explains Meta business creation limit without suggesting deregistration', async () => {
+    const pending = listenForEmbeddedSignupData();
+    post({ origin: 'https://www.facebook.com', data: { type: 'WA_EMBEDDED_SIGNUP', event: 'ERROR', data: { error_code: 1690114 } } });
+    await expect(pending).rejects.toThrow(/1690114.*existing business portfolio/);
+  });
+  it('cleans up an abandoned signup when aborted', async () => {
+    const controller = new AbortController();
+    const pending = listenForEmbeddedSignupData({ signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toThrow(/cancelled/i);
+  });
+});
