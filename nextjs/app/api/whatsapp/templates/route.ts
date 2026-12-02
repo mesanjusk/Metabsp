@@ -3,7 +3,7 @@ import { connectDB } from '@/lib/db/mongo';
 import { requireAuth } from '@/lib/auth/session';
 import { errorResponse } from '@/lib/http/errorResponse';
 import { resolveCurrentWhatsAppAccountForUser } from '@/lib/whatsapp/currentAccount';
-import { listTemplates, createTemplate } from '@/lib/whatsapp/templates';
+import { listTemplates, createTemplate, uploadTemplateSample, validateTemplateMedia } from '@/lib/whatsapp/templates';
 import { recordAuditEvent } from '@/lib/services/auditLogService';
 
 // Ported from backend/src/controllers/whatsappController.js's getTemplates /
@@ -27,8 +27,19 @@ export async function POST(req: NextRequest) {
   try {
     await connectDB();
     const authed = await requireAuth(req);
-    const body = await req.json().catch(() => ({}));
     const accountContext = await resolveCurrentWhatsAppAccountForUser(authed.id);
+    let body: any;
+    if (req.headers.get('content-type')?.includes('multipart/form-data')) {
+      const form = await req.formData();
+      body = JSON.parse(String(form.get('template') || '{}'));
+      const media = form.get('media');
+      validateTemplateMedia(body, media);
+      body.headerHandle = await uploadTemplateSample(accountContext, media as File);
+    } else {
+      body = await req.json().catch(() => ({}));
+      // Handles must originate from the authenticated server-side upload.
+      delete body.headerHandle;
+    }
 
     const { data, name, category } = await createTemplate(accountContext, body);
 
