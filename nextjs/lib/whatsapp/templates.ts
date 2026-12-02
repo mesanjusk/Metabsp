@@ -82,6 +82,8 @@ export const buildTemplateComponents = (body: any) => {
     category,
     header = '',
     headerExample = '',
+    headerFormat,
+    headerHandle = '',
     body: templateBody,
     bodyExamples = [],
     footer = '',
@@ -105,7 +107,13 @@ export const buildTemplateComponents = (body: any) => {
   const components: Record<string, unknown>[] = [bodyComponent];
 
   const resolvedHeader = String(header || '').trim();
-  if (resolvedHeader) {
+  const format = String(headerFormat || (resolvedHeader ? 'TEXT' : 'NONE')).toUpperCase();
+  if (!['NONE', 'TEXT', 'IMAGE', 'VIDEO', 'DOCUMENT'].includes(format)) throw new AppError('Invalid header format', 400);
+  if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(format)) {
+    if (resolvedCategory === 'AUTHENTICATION') throw new AppError('Authentication templates cannot have media headers', 400);
+    if (typeof headerHandle !== 'string' || !headerHandle.trim()) throw new AppError('A sample media attachment is required', 400);
+    components.unshift({ type: 'HEADER', format, example: { header_handle: [headerHandle] } });
+  } else if (format === 'TEXT' && resolvedHeader) {
     const headerExamples = validateVariablesHaveExamples(resolvedHeader, [headerExample], 'header');
     const headerComponent: Record<string, unknown> = { type: 'HEADER', format: 'TEXT', text: resolvedHeader };
     if (headerExamples) headerComponent.example = { header_text: headerExamples };
@@ -117,6 +125,42 @@ export const buildTemplateComponents = (body: any) => {
 
   return { resolvedName, resolvedCategory, components };
 };
+
+const MEDIA_RULES: Record<string, { types: string[]; max: number }> = {
+  IMAGE: { types: ['image/jpeg', 'image/png'], max: 5 * 1024 * 1024 },
+  VIDEO: { types: ['video/mp4'], max: 16 * 1024 * 1024 },
+  DOCUMENT: { types: ['application/pdf'], max: 100 * 1024 * 1024 },
+};
+
+export function validateTemplateMedia(body: any, file: unknown) {
+  const format = String(body?.headerFormat || '').toUpperCase();
+  const rule = MEDIA_RULES[format];
+  if (!rule || !(file instanceof File) || !file.size || !rule.types.includes(file.type) || file.size > rule.max) {
+    throw new AppError('Attach a valid sample: JPG/PNG up to 5 MB, MP4 up to 16 MB, or PDF up to 100 MB', 400);
+  }
+  buildTemplateComponents({ ...body, headerHandle: 'pending-upload' });
+}
+
+export async function uploadTemplateSample(accountContext: any, file: File) {
+  const { accessToken } = credentialsFrom(accountContext);
+  const appId = String(process.env.META_APP_ID || '').trim();
+  if (!/^\d+$/.test(appId)) throw new AppError('Meta App ID is not configured', 503);
+  const base = `https://graph.facebook.com/${getGraphApiVersion()}`;
+  try {
+    const session = await axios.post(`${base}/${appId}/uploads`, null, {
+      params: { file_name: file.name, file_length: file.size, file_type: file.type },
+      headers: { Authorization: `OAuth ${accessToken}` }, timeout: 15000,
+    });
+    const id = session.data?.id;
+    if (typeof id !== 'string' || !id.startsWith('upload:')) throw new Error('Missing Meta upload session');
+    const upload = await axios.post(`${base}/${encodeURIComponent(id)}`, Buffer.from(await file.arrayBuffer()), {
+      headers: { Authorization: `OAuth ${accessToken}`, file_offset: '0', 'Content-Type': 'application/octet-stream' },
+      maxBodyLength: 100 * 1024 * 1024, timeout: 120000,
+    });
+    if (typeof upload.data?.h !== 'string' || !upload.data.h) throw new Error('Missing Meta sample handle');
+    return upload.data.h;
+  } catch (error) { throw normalizeWhatsAppApiError(error, 'Failed to upload template sample to Meta'); }
+}
 
 export const createTemplate = async (accountContext: any, body: any) => {
   const { resolvedName, resolvedCategory, components } = buildTemplateComponents(body);
