@@ -109,13 +109,21 @@ export const EMBEDDED_SIGNUP_ORIGINS = [
 // WABA/phone/coexistence from the BISU token, so callers can opt into a safe
 // code-only fallback after a short grace period instead of hanging for minutes.
 // See: https://developers.facebook.com/docs/whatsapp/embedded-signup
-export function listenForEmbeddedSignupData({ timeoutMs = 5 * 60 * 1000, allowMissingOnTimeout = false } = {}) {
+export function listenForEmbeddedSignupData({ timeoutMs = 5 * 60 * 1000, allowMissingOnTimeout = false, signal } = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
 
     const cleanup = () => {
       window.removeEventListener('message', handleMessage);
       clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+    };
+
+    const abort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Meta Embedded Signup was cancelled'));
     };
 
     const handleMessage = (event) => {
@@ -146,7 +154,13 @@ export function listenForEmbeddedSignupData({ timeoutMs = 5 * 60 * 1000, allowMi
       } else if (data.event === 'CANCEL' || data.event === 'ERROR') {
         settled = true;
         cleanup();
-        reject(new Error(data.data?.error_message || 'Meta Embedded Signup was cancelled or failed'));
+        const message = String(data.data?.error_message || 'Meta Embedded Signup was cancelled or failed');
+        const code = String(data.data?.error_code || '');
+        if (code === '1690114' || /1690114|limit for the number of Businesses/i.test(message)) {
+          reject(new Error('Meta business creation limit (#1690114). Select an eligible existing business portfolio with full control. If it is missing or disabled, check Meta Business Settings and contact Meta Business Support. Do not delete or deregister your WhatsApp number.'));
+        } else {
+          reject(new Error(message));
+        }
       }
     };
 
@@ -161,5 +175,7 @@ export function listenForEmbeddedSignupData({ timeoutMs = 5 * 60 * 1000, allowMi
       }
       reject(new Error('Timed out waiting for Meta Embedded Signup to complete'));
     }, timeoutMs);
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
   });
 }
