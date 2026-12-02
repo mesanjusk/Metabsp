@@ -142,7 +142,7 @@ export const cancelWhatsAppBroadcast = (campaignId) => apiClient.delete('/api/wh
 
 export const fetchWhatsAppTemplates = () => apiClient.get('/api/whatsapp/templates');
 export const createWhatsAppTemplate = (payload) =>
-  apiClient.post('/api/whatsapp/templates', payload, { headers: { 'Content-Type': 'application/json' } });
+  apiClient.post('/api/whatsapp/templates', payload, { headers: { 'Content-Type': payload instanceof FormData ? undefined : 'application/json' } });
 
 export const sendWhatsAppTextMessage = (payload) =>
   apiClient.post('/api/whatsapp/send-text', payload);
