@@ -13,7 +13,7 @@ export async function POST(req: NextRequest) {
     const user = await requireAuth(req);
     if (!await checkUserRateLimit(user.id, {windowMs: 60000, maxRequests: 15})) throw new AppError('Upload rate limit exceeded', 429);
     const account = await resolveCurrentWhatsAppAccountForUser(user.id);
-    if (!account?.account?._id) throw new AppError('Connect a WhatsApp account first', 400);
+    if (!('account' in account) || !account.account?._id) throw new AppError('Connect a WhatsApp account first', 400);
     // Use durable HTTPS URLs rather than expiring Meta media IDs for scheduled campaigns.
     const form = await req.formData();
     const file = form.get('file');
