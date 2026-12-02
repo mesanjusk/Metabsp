@@ -1,4 +1,20 @@
 import apiClient from '@/lib/api/client';
+import { buildTemplateComponentsForSend, templateMediaType } from './templateSendComponents';
+
+export async function prepareTemplateSendComponents(template) {
+  const type = templateMediaType(template);
+  let media;
+  if (type) {
+    const file = template.mediaFile;
+    if (!file) throw new Error('Attach the required template media before sending.');
+    const form = new FormData();
+    form.append('file', file);
+    form.append('type', type);
+    const response = await apiClient.post('/api/whatsapp/templates/media', form, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120000 });
+    media = response?.data?.data;
+  }
+  return buildTemplateComponentsForSend(template, media);
+}
 
 export const buildTemplatePayload = ({ to, template }) => {
   const parameters = Array.isArray(template?.parameters) ? template.parameters : [];

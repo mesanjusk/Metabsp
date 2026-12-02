@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useMemo, useEffect, useState } from 'react';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import PropTypes from 'prop-types';
 import {
@@ -35,8 +35,9 @@ export default function TemplateSelector({ selectedTemplate, onTemplateChange, d
   const normalizedSearch = searchQuery.trim().toLowerCase();
 
   const filteredTemplates = useMemo(() => {
-    if (!normalizedSearch) return templates;
-    return templates.filter((template) =>
+    const approved = templates.filter((template) => String(template.status || '').toUpperCase() === 'APPROVED');
+    if (!normalizedSearch) return approved;
+    return approved.filter((template) =>
       `${template.name} ${template.language} ${template.category} ${template.body}`.toLowerCase().includes(normalizedSearch));
   }, [normalizedSearch, templates]);
 
@@ -50,6 +51,15 @@ export default function TemplateSelector({ selectedTemplate, onTemplateChange, d
     ) || selectedTemplate;
   }, [templates, selectedTemplate]);
 
+  const header = (resolvedSelectedTemplate?.components || resolvedSelectedTemplate?.Components || []).find((c) => String(c.type).toUpperCase() === 'HEADER');
+  const mediaType = ['IMAGE', 'VIDEO', 'DOCUMENT'].includes(String(header?.format).toUpperCase()) ? String(header.format).toLowerCase() : '';
+  const [previewUrl, setPreviewUrl] = useState('');
+  useEffect(() => {
+    if (!selectedTemplate?.mediaFile) { setPreviewUrl(''); return; }
+    const url = URL.createObjectURL(selectedTemplate.mediaFile);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [selectedTemplate?.mediaFile]);
   const variableCount = getVariableCount(resolvedSelectedTemplate?.body);
   const parameters = Array.from({ length: variableCount }).map((_, index) => selectedTemplate?.parameters?.[index] || '');
 
@@ -78,12 +88,14 @@ export default function TemplateSelector({ selectedTemplate, onTemplateChange, d
     onTemplateChange({
       ...template,
       parameters: Array.from({ length: getVariableCount(template.body) }).map(() => ''),
+      mediaFile: null,
     });
   };
 
   const updateParameter = (index, value) => {
     onTemplateChange({
       ...(resolvedSelectedTemplate || {}),
+      ...selectedTemplate,
       parameters: parameters.map((param, currentIndex) =>
         currentIndex === index ? value : param
       ),
@@ -131,6 +143,16 @@ export default function TemplateSelector({ selectedTemplate, onTemplateChange, d
 
         {resolvedSelectedTemplate ? (
           <>
+            {mediaType && (
+              <Stack spacing={1} sx={{ mt: 2 }}>
+                <Typography variant="subtitle2">Attach {mediaType} (required)</Typography>
+                <Button component="label" variant="outlined" disabled={disabled}>
+                  {selectedTemplate?.mediaFile ? 'Replace attachment' : 'Attach media'}
+                  <input hidden type="file" accept={{ image: 'image/jpeg,image/png', video: 'video/mp4', document: 'application/pdf' }[mediaType]} onChange={(event) => { const file = event.target.files?.[0]; if (file) onTemplateChange({ ...selectedTemplate, mediaFile: file }); event.target.value = ''; }} />
+                </Button>
+                {selectedTemplate?.mediaFile && <><Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>{selectedTemplate.mediaFile.name}</Typography>{previewUrl && mediaType === 'image' && <Box component="img" src={previewUrl} alt="Selected attachment" sx={{ maxWidth: '100%', maxHeight: 180, objectFit: 'contain' }} />}{previewUrl && mediaType === 'video' && <Box component="video" controls src={previewUrl} sx={{ maxWidth: '100%', maxHeight: 180 }} />}<Button size="small" disabled={disabled} onClick={() => onTemplateChange({ ...selectedTemplate, mediaFile: null })}>Remove attachment</Button></>}
+              </Stack>
+            )}
             {parameters.length > 0 ? (
               <Grid container spacing={1.25} sx={{ mt: 1 }}>
                 {parameters.map((value, index) => (
