@@ -34,8 +34,7 @@ can't do it for you, that is stated plainly.
    `nextjs/lib/ui/hooks/useWhatsAppConnection.js` passes:
    ```js
    extras: {
-     setup: {},
-     sessionInfoVersion: '3',
+     version: 'v4',
      featureType: 'whatsapp_business_app_onboarding',
    }
    ```
@@ -217,16 +216,13 @@ FB.login(callback, {
   response_type: 'code',
   override_default_response_type: true,
   extras: {
-    setup: {},
-    sessionInfoVersion: '3',            // META_ES_SESSION_INFO_VERSION
+    version: 'v4',
     featureType: 'whatsapp_business_app_onboarding', // when coexistence is on
   },
 })
 ```
 
-- `sessionInfoVersion` is **retained** because Meta's current Builder output
-  for this configuration still reports Session Info Version = 3; it is passed
-  from `META_ES_SESSION_INFO_VERSION` and omitted only if that is cleared.
+- `sessionInfoVersion` is exposed for diagnostics only; the current browser launch sends `extras.version` and does not send `sessionInfoVersion`.
 - `featureType` is **not** dropped for v4. It is what selects the WhatsApp
   Business app (coexistence) path and is passed additively whenever
   coexistence is enabled — a customer with no Business app still runs the
@@ -315,3 +311,7 @@ commercially, run one real coexistence onboarding end to end against a
 test app and confirm the `history`, `smb_message_echoes` and
 `smb_app_state_sync` payloads match what this code expects. Treat that as
 a launch gate, not a formality.
+
+## Existing portfolio unavailable / error #1690114
+
+The portfolio picker is controlled by Meta. The app does not force creation of a portfolio. Check that the signed-in Facebook user has full control of the intended portfolio and that the portfolio is eligible for the selected configuration, including any app-owner restrictions shown by Meta. Compare the production app/config IDs with the Meta Embedded Signup Builder. If Meta rejects creation or disables the existing portfolio, contact Meta Business Support with the session ID; do not deregister a working number or delete a portfolio. A manual token can connect existing API assets, but does not establish coexistence on its own.
