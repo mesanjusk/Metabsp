@@ -13,3 +13,8 @@ describe('template delivery components',()=>{
     expect(()=>buildTemplateComponentsForSend({body:'Hi {{1}}',parameters:[]},undefined)).toThrow(/variable/i);
   });
 });
+
+it('uses Meta media IDs for immediate delivery instead of a Cloudinary link',()=>{
+  const result=buildTemplateComponentsForSend({components:[{type:'HEADER',format:'IMAGE'}],body:'Hello'},{type:'image',id:'123456',link:'https://example.com/unused'});
+  expect(result).toEqual([{type:'header',parameters:[{type:'image',image:{id:'123456'}}]}]);
+});
