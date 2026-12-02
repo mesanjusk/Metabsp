@@ -173,12 +173,12 @@ app to each customer's WABA, which is necessary but not sufficient: if
 the three fields above are not ticked, coexistence numbers onboard
 successfully and then never deliver history, echoes, or contacts.
 
-**This is why `META_ENABLE_COEXISTENCE` exists.** The code defaults it to
-on, but `render.yaml` ships it explicitly `false` — flip that to `"true"`
-(and redeploy, since the Graph version and config are read at boot) once
-the fields above are ticked. That way the rest of this work can ship
-before the Meta App configuration is touched, without onboarding numbers
-whose Business-app traffic silently goes nowhere.
+`render.yaml` sets `META_ENABLE_COEXISTENCE` to `"true"`. Confirm the
+effective production setting and check that `webhook_fields` reports a
+healthy subscription to all four fields before testing Coexistence. When
+the flag is enabled, missing fields appear in the main webhook check.
+Verify the Meta callback URL and the subscription on the selected WhatsApp
+account as well.
 
 ### Graph API version and JS SDK version (separate knobs)
 
