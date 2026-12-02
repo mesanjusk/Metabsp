@@ -166,6 +166,7 @@ export function useWhatsAppConnection() {
 
   const connectWithMeta = useCallback(async () => {
     setIsBusy(true);
+    const controller = new AbortController();
     try {
       // Prefer the preloaded config/SDK; only fall back to loading on demand if
       // preloading has not finished (or failed), keeping the common path free of
@@ -192,7 +193,11 @@ export function useWhatsAppConnection() {
       const embeddedSignupData = listenForEmbeddedSignupData({
         timeoutMs: EMBEDDED_SIGNUP_TIMEOUT_MS,
         allowMissingOnTimeout: false,
+        signal: controller.signal,
       });
+      // Handle early popup errors immediately, even before the OAuth callback.
+      // The original promise still rejects when awaited below.
+      embeddedSignupData.catch(() => {});
 
       // Match the CURRENT Meta Embedded Signup v4 Builder output exactly:
       // extras.version selects v4, while featureType selects the WhatsApp
@@ -211,7 +216,15 @@ export function useWhatsAppConnection() {
       );
 
       const code = loginResult?.authResponse?.code;
-      if (!code) throw new Error('Embedded Signup did not return an authorization code.');
+      if (!code) {
+        // Meta may post an ERROR before returning an empty OAuth response.
+        // Give that message a short opportunity to arrive, without waiting ten minutes.
+        await Promise.race([
+          embeddedSignupData,
+          new Promise((resolve) => setTimeout(resolve, 500)),
+        ]);
+        throw new Error('Meta did not return an authorization code. If your existing business portfolio is unavailable, check full control and portfolio eligibility in Meta Business Settings.');
+      }
 
       const { wabaId, phoneNumberId, businessId, coexistence } = await embeddedSignupData;
       const completion = await completeWhatsAppConnect({ code, wabaId, phoneNumberId, businessId, coexistence });
@@ -232,6 +245,7 @@ export function useWhatsAppConnection() {
       toast.error(parseApiError(error, 'Could not complete the connection. Try "Connect manually" instead.'));
       return false;
     } finally {
+      controller.abort();
       setIsBusy(false);
     }
   }, [recheck, refreshWhatsAppAccount]);
