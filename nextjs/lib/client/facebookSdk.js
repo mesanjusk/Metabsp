@@ -109,6 +109,7 @@ export const EMBEDDED_SIGNUP_ORIGINS = [
 // WABA/phone/coexistence from the BISU token, so callers can opt into a safe
 // code-only fallback after a short grace period instead of hanging for minutes.
 // See: https://developers.facebook.com/docs/whatsapp/embedded-signup
+/** @param {{ timeoutMs?: number, allowMissingOnTimeout?: boolean, signal?: AbortSignal }} [options] */
 export function listenForEmbeddedSignupData({ timeoutMs = 5 * 60 * 1000, allowMissingOnTimeout = false, signal } = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
