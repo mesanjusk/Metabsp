@@ -107,9 +107,10 @@ export async function sendFromBusy(req: NextRequest) {
     if (previous && previous !== 'pending') return { success: true, duplicate: true, message: 'Already accepted', data: JSON.parse(previous) };
     throw new AppError('This send is in progress or its delivery is uncertain. Check the inbox before retrying after two minutes.', 409);
   }
+  const credential = { id: String(key._id), scope: 'busy' as const };
   const data = config.mode === 'text'
-    ? await dispatchTextMessage({ accountContext, userId: String(key.userId), to: phone, body: message })
-    : await dispatchTemplateMessage({ accountContext, userId: String(key.userId), to: phone,
+    ? await dispatchTextMessage({ accountContext, userId: String(key.userId), credential, to: phone, body: message })
+    : await dispatchTemplateMessage({ accountContext, userId: String(key.userId), credential, to: phone,
       templateName: config.template!, language: config.language!, components });
   // Return only the acceptance ID, not account credentials or raw provider data.
   const result = { messageId: String(data?.messages?.[0]?.id || '') };

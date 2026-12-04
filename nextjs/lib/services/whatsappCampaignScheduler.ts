@@ -1,6 +1,6 @@
 import { connectDB } from '../db/mongo';
 import SmbRecord from '../models/SmbRecord';
-import { enqueueBroadcastRecipients } from '../queues/whatsappSendQueue';
+import { enqueueBroadcastRecipients, MAX_BROADCAST_RECIPIENTS } from '../queues/whatsappSendQueue';
 import logger from '../utils/logger';
 import { withLeaderLock } from './schedulerLock';
 
@@ -76,6 +76,13 @@ export async function runScheduledWhatsAppCampaigns() {
       continue;
     }
 
+    if (!data.senderBinding || recipients.length > MAX_BROADCAST_RECIPIENTS) {
+      await SmbRecord.updateOne({ _id: claimed._id }, {
+        $set: { status: 'held', 'data.lastError': 'Campaign requires review and reauthorization.' },
+      });
+      continue;
+    }
+
     try {
       await enqueueBroadcastRecipients({
         accountId,
@@ -87,6 +94,7 @@ export async function runScheduledWhatsAppCampaigns() {
         language: String(data.language || 'en_US'),
         components: Array.isArray(data.components) ? data.components : [],
         campaignId,
+        expectedSenderBinding: data.senderBinding,
       });
 
       await SmbRecord.updateOne(
@@ -103,19 +111,18 @@ export async function runScheduledWhatsAppCampaigns() {
       queued += 1;
       logger.info(`[whatsapp-campaigns] Queued campaign ${campaignId} for ${recipients.length} recipient(s).`);
     } catch (error: any) {
-      // Queue outages are transient. Put the campaign back into scheduled so
-      // the next tick retries it; Mongo remains the durable source of truth.
+      const held = error?.statusCode === 403 || error?.statusCode === 409;
       await SmbRecord.updateOne(
         { _id: claimed._id },
         {
           $set: {
-            status: 'scheduled',
-            'data.lastError': String(error?.message || 'Could not enqueue campaign'),
+            status: held ? 'held' : 'scheduled',
+            'data.lastError': held ? 'Campaign requires review and reauthorization.' : 'Could not enqueue campaign',
           },
           $inc: { 'data.scheduleAttempts': 1 },
         }
       );
-      logger.error(`[whatsapp-campaigns] Could not enqueue campaign ${campaignId}; will retry:`, error?.message);
+      logger.error(`[whatsapp-campaigns] Could not enqueue campaign ${claimed._id} (held=${held}).`);
     }
   }
 

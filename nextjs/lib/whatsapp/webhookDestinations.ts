@@ -1,21 +1,17 @@
+import { parseWebhookDestination, resolveWebhookAddress } from './webhookEgress';
 import WebhookDestination from '@/lib/models/WebhookDestination';
 import WhatsAppAccount from '@/lib/models/WhatsAppAccount';
 
 // Ported from backend/src/routes/webhookDestinations.js.
 
-const ALLOWED_URL_PREFIXES = /^https?:\/\//;
-const PRIVATE_IP = /^https?:\/\/(localhost|127\.|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|169\.254\.)/i;
-
-export function validateUrl(url: unknown): string | null {
-  if (!url || typeof url !== 'string') return 'url is required';
-  if (!ALLOWED_URL_PREFIXES.test(url)) return 'url must start with http:// or https://';
-  if (PRIVATE_IP.test(url)) return 'url must not target a private/local/link-local IP address';
+export async function validateUrl(url: unknown): Promise<string | null> {
   try {
-    new URL(url);
+    const destination = parseWebhookDestination(url);
+    await resolveWebhookAddress(destination.hostname);
+    return null;
   } catch {
-    return 'url is not a valid URL';
+    return 'Use a public HTTPS hostname without credentials or a custom port';
   }
-  return null;
 }
 
 // Generic words are banned as entry keywords everywhere: they collide across
@@ -105,13 +101,15 @@ export async function resolveOwnedAccount(userId: string) {
   if (account.callbackUrl) {
     const existing = await WebhookDestination.countDocuments({ whatsappAccountId: account._id });
     if (existing === 0) {
+      const urlError = await validateUrl(account.callbackUrl);
       await WebhookDestination.create({
         userId,
         whatsappAccountId: account._id,
         label: 'Default',
         url: account.callbackUrl,
         secret: (WebhookDestination as any).generateSecret(),
-        isActive: true,
+        isActive: !urlError,
+        ...(urlError ? { lastError: urlError, lastStatus: 'failed' } : {}),
       });
     }
     account.callbackUrl = '';

@@ -70,7 +70,7 @@ async function journalWithinTimeout(id: string, body: any): Promise<any> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
-      ensureDurableQueueJob({ id, kind: 'webhook', payload: body }),
+      ensureDurableQueueJob({ id, kind: 'webhook', payload: { signatureVerified: true, envelope: body } }),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(
           () => reject(new Error(`Mongo durable journal did not accept the webhook within ${JOURNAL_TIMEOUT_MS}ms`)),
@@ -150,61 +150,32 @@ export async function handleVerifyWebhook(req: NextRequest): Promise<NextRespons
  * datastores are unavailable, the route returns 503 so Meta retries.
  */
 export async function handleReceiveWebhook(req: NextRequest): Promise<NextResponse> {
-  // Raw body text is required for HMAC verification — must read it before
-  // any JSON parsing, and only parse JSON after signature verification
-  // passes (or is disabled).
-  const rawBody = await req.text();
-
   try {
-    const enforceSignature = String(process.env.WHATSAPP_ENFORCE_WEBHOOK_SIGNATURE).toLowerCase() !== 'false';
+    const rawBody = Buffer.from(await req.arrayBuffer());
     const appSecret = String(process.env.META_APP_SECRET || process.env.WHATSAPP_APP_SECRET || '');
-
-    if (enforceSignature) {
-      if (!appSecret) {
-        logger.error('[WhatsApp] META_APP_SECRET not configured — rejecting webhook');
-        void recordWebhookOutcome('rejected_unconfigured');
-        return new NextResponse('Webhook signature verification not configured', { status: 403 });
-      }
-      const signature = req.headers.get('x-hub-signature-256') || '';
-      if (!signature.startsWith('sha256=') || !rawBody) {
-        // Every rejection is logged from here on. A refused delivery used to
-        // be silent on both sides — Meta's dashboard still shows the
-        // subscription as saved, and nothing here said otherwise — which
-        // makes a wrong app secret indistinguishable from a Meta-side
-        // misconfiguration for as long as nobody reads the response bodies
-        // Meta keeps to itself.
-        logger.error(
-          `[WhatsApp] Webhook rejected: ${signature ? 'malformed' : 'missing'} X-Hub-Signature-256 header. ` +
-            'Meta always signs deliveries, so this is usually another caller — or a proxy stripping the header'
-        );
-        void recordWebhookOutcome('rejected_signature');
-        return new NextResponse('Invalid signature', { status: 403 });
-      }
-
-      const expected = 'sha256=' + crypto.createHmac('sha256', appSecret).update(rawBody).digest('hex');
-      const isValid = (() => {
-        try {
-          return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
-        } catch (_error) {
-          return false;
-        }
-      })();
-
-      if (!isValid) {
-        logger.error(
-          '[WhatsApp] Webhook rejected: X-Hub-Signature-256 does not match META_APP_SECRET. ' +
-            'The signing secret is the App Secret of the SAME Meta app the callback URL is registered under — ' +
-            'set WHATSAPP_ENFORCE_WEBHOOK_SIGNATURE=false only to confirm that diagnosis, never as the fix'
-        );
-        void recordWebhookOutcome('rejected_signature');
-        return new NextResponse('Invalid signature', { status: 403 });
-      }
+    if (!appSecret) {
+      logger.error('[WhatsApp] META_APP_SECRET not configured — rejecting webhook');
+      void recordWebhookOutcome('rejected_unconfigured');
+      return new NextResponse('Webhook signature verification not configured', { status: 403 });
     }
 
-    const body = rawBody ? JSON.parse(rawBody) : {};
+    const signature = req.headers.get('x-hub-signature-256') || '';
+    const expected = crypto.createHmac('sha256', appSecret).update(rawBody).digest();
+    if (!/^sha256=[a-f0-9]{64}$/i.test(signature) ||
+        !crypto.timingSafeEqual(Buffer.from(signature.slice(7), 'hex'), expected)) {
+      void recordWebhookOutcome('rejected_signature');
+      return new NextResponse('Invalid signature', { status: 403 });
+    }
+
+    let body: any;
+    try {
+      body = JSON.parse(rawBody.toString('utf8'));
+    } catch {
+      return new NextResponse('Invalid webhook JSON', { status: 400 });
+    }
 
     const payloadObject = String(body?.object || '');
-    if (payloadObject && payloadObject !== 'whatsapp_business_account') {
+    if (payloadObject !== 'whatsapp_business_account') {
       void recordWebhookOutcome('ignored_object');
       return NextResponse.json({ received: true, ignored: true }, { status: 200 });
     }
@@ -212,69 +183,48 @@ export async function handleReceiveWebhook(req: NextRequest): Promise<NextRespon
     void recordWebhookOutcome('accepted');
 
     const durableId = durableWebhookId(rawBody);
-    let journaled = false;
     let journal: any = null;
 
     try {
       journal = await journalWithinTimeout(durableId, body);
-      journaled = true;
+      if (!journal) throw new Error('Verified webhook record was not persisted');
       if (journal?.state === 'completed') {
         return NextResponse.json(
           { received: true, queued: false, durable: true, duplicate: true },
           { status: 200 }
         );
       }
-    } catch (journalError: any) {
-      logger.error('[whatsapp] durable webhook journal unavailable:', journalError?.message || journalError);
-    }
-
-    try {
-      await enqueueWithinTimeout(body, journaled ? durableId : '');
-      return NextResponse.json(
-        { received: true, queued: true, durable: journaled },
-        { status: 200 }
-      );
-    } catch (queueError: any) {
-      if (journaled) {
-        // Mongo is now the source of truth. The replay scheduler will requeue
-        // this payload after Redis recovers, so acknowledging Meta is safe.
-        logger.warn(
-          '[whatsapp] Redis enqueue unavailable; webhook is safe in Mongo durable journal and will replay:',
-          queueError?.message || queueError
-        );
-        return NextResponse.json(
-          { received: true, queued: false, durable: true, replayPending: true },
-          { status: 200 }
-        );
-      }
-
-      // Neither datastore accepted the payload. Do NOT return 200: that would
-      // tell Meta the message is safe when it is not. A 503 asks Meta to retry
-      // the same signed event, whose deterministic journal id makes the retry
-      // idempotent when storage recovers.
-      logger.error(
-        '[whatsapp] webhook durability failed in both Mongo and Redis; requesting Meta retry:',
-        queueError?.message || queueError
-      );
+    } catch {
+      logger.error('[whatsapp] verified webhook journal unavailable');
       return NextResponse.json(
         { received: false, retry: true, message: 'Temporary webhook durability failure' },
         { status: 503 }
       );
     }
-  } catch (error: any) {
-    logger.error('[whatsapp] webhook error:', error);
-    // Ack 200 even on an unexpected error so Meta does not retry-storm a
-    // payload that will fail identically — the error is logged above for
-    // investigation. A 5xx here is what eventually gets a webhook disabled.
-    return NextResponse.json({ received: true }, { status: 200 });
+
+    try {
+      await enqueueWithinTimeout(body, durableId);
+      return NextResponse.json(
+        { received: true, queued: true, durable: true },
+        { status: 200 }
+      );
+    } catch {
+      // Mongo holds the verified envelope for the replay worker.
+      logger.warn('[whatsapp] Redis enqueue unavailable; verified webhook will replay');
+      return NextResponse.json(
+        { received: true, queued: false, durable: true, replayPending: true },
+        { status: 200 }
+      );
+    }
+  } catch {
+    logger.error('[whatsapp] Could not accept webhook delivery');
+    return NextResponse.json({ received: false, retry: true }, { status: 503 });
   }
 }
 
 /**
  * Everything the webhook actually does, run by the queue worker
- * (lib/queues/webhookWorker.ts) rather than in the request that delivered it.
- * Exported so the worker — and the inline fallback above — share one
- * implementation.
+ * (lib/queues/webhookWorker.ts) after it loads the verified journal record.
  */
 export async function processWebhookEnvelope(body: any): Promise<void> {
   await connectDB();
@@ -297,8 +247,10 @@ export async function processWebhookEnvelope(body: any): Promise<void> {
         const metadata = value?.metadata || {};
         const phoneNumberId = String(metadata.phone_number_id || '');
         const wabaId = String(
-          value?.messaging_product === 'whatsapp' ? value?.metadata?.waba_id || entry?.id || '' : entry?.id || ''
+          entry?.id || ''
         );
+        if (!wabaId || !phoneNumberId ||
+            (metadata.waba_id && String(metadata.waba_id) !== wabaId)) continue;
         const businessAccountId = String(value?.business_account_id || '');
 
         if (Array.isArray(value?.statuses)) {
@@ -367,6 +319,7 @@ export async function processWebhookEnvelope(body: any): Promise<void> {
         { requireAccount: false }
       );
       const matchedAccount: any = (matchedAccountContext as any)?.account || null;
+      if (!matchedAccount?.userId) continue;
       const timestamp = new Date(Number(statusEvent?.timestamp || Date.now() / 1000) * 1000);
       const campaignId = String(statusEvent?.conversation?.id || '');
 
@@ -386,7 +339,7 @@ export async function processWebhookEnvelope(body: any): Promise<void> {
       );
 
       await Message.updateOne(
-        { messageId, ...(matchedAccount?._id ? { whatsappAccountId: matchedAccount._id } : {}) },
+        { messageId, ...(matchedAccount._id ? { whatsappAccountId: matchedAccount._id } : { userId: matchedAccount.userId, whatsappAccountId: null }) },
         { $set: { status, timestamp, time: timestamp } }
       );
     }
@@ -404,34 +357,19 @@ export async function processWebhookEnvelope(body: any): Promise<void> {
       );
       const matchedAccount: any = (matchedAccountContext as any)?.account || null;
 
-      if (!matchedAccount) {
-        // The message is still saved — dropping a customer's words because
-        // our own records are incomplete would be worse — but it is saved
-        // with no owner, and every inbox query is scoped by userId or
-        // whatsappAccountId. It will therefore never be shown to anyone.
-        //
-        // This is the failure mode that looks exactly like "the webhook is
-        // not working": deliveries arrive, are acknowledged, are written to
-        // the database, and the inbox stays empty. The cause is always the
-        // same shape — the number sending us traffic is not the number this
-        // deployment has connected (a WABA connected on another environment,
-        // a phone number id that changed, or an account row left
-        // 'disconnected').
-        logger.error(
-          '[whatsapp][webhook] Inbound message matched NO connected WhatsApp account and will not appear in any inbox — ' +
-            `phone_number_id=${payload.phoneNumberId || 'none'} waba_id=${payload.wabaId || 'none'} ` +
-            `display_phone_number=${payload.to || 'none'}. Connect that number, or check the account's status field.`
-        );
-      }
+      if (!matchedAccount?.userId || !payload.messageId) continue;
 
       const withOwnership = { ...payload, userId: matchedAccount?.userId, whatsappAccountId: matchedAccount?._id };
       const { message, isDuplicate } = await saveAndEmitMessage(withOwnership);
 
+      if (isDuplicate) continue;
+
       const phone = normalizePhone(payload.from);
+      const contactScope = { phone, userId: matchedAccount.userId, whatsappAccountId: matchedAccount._id || null };
       if (phone) {
         try {
           await Contact.findOneAndUpdate(
-            { phone },
+            contactScope,
             {
               $setOnInsert: { phone, name: '', userId: matchedAccount?.userId || null, whatsappAccountId: matchedAccount?._id || null },
               $set: {
@@ -457,12 +395,13 @@ export async function processWebhookEnvelope(body: any): Promise<void> {
       // and re-checking accessTokenEncrypted: a legacy-env match has a usable
       // token and no encrypted field, so the old guard skipped media on
       // exactly the deployments the fallback above is for.
-      if (!isDuplicate && payload.mediaId) {
+      if (payload.mediaId) {
         try {
           const accountContext: any = matchedAccountContext;
           if (accountContext?.accessToken) {
             const uploaded = await uploadWhatsAppMediaToCloudinary({
               mediaId: payload.mediaId,
+              phoneNumberId: accountContext.phoneNumberId,
               accessToken: accountContext.accessToken,
               graphVersion: RESOLVED_API_VERSION,
             });
@@ -488,12 +427,12 @@ export async function processWebhookEnvelope(body: any): Promise<void> {
                   mediaMirrorError: 'Attachment preview is temporarily unavailable.',
                 },
           }).catch(() => undefined);
-          logger.error('[whatsapp] media processing failed', error.message);
+          logger.error('[whatsapp] media processing failed');
         }
       }
 
       let routingTargets: any[] = [];
-      if (!isDuplicate && matchedAccount?._id) {
+      if (matchedAccount?._id) {
         try {
           routingTargets = await resolveInboundRouting(matchedAccount._id, payload);
         } catch (routingErr: any) {
@@ -501,8 +440,8 @@ export async function processWebhookEnvelope(body: any): Promise<void> {
         }
       }
 
-      if (!isDuplicate && payload.type === 'text' && matchedAccount?._id && matchedAccount?.userId) {
-        const contactDoc = phone ? await Contact.findOne({ phone }) : null;
+      if (payload.type === 'text' && matchedAccount?._id && matchedAccount?.userId) {
+        const contactDoc = phone ? await Contact.findOne(contactScope) : null;
 
         const matchedWorkflow = await resolveMatchingWorkflow(payload.message, {
           userId: matchedAccount.userId,
@@ -556,7 +495,7 @@ export async function processWebhookEnvelope(body: any): Promise<void> {
         }
       }
 
-      if (!isDuplicate && routingTargets.length) {
+      if (routingTargets.length) {
         // Awaited (unlike the original's fire-and-forget) — see the class
         // doc comment above. Runs in parallel across destinations via
         // Promise.allSettled inside deliverToDestinations, so worst case is
@@ -568,8 +507,8 @@ export async function processWebhookEnvelope(body: any): Promise<void> {
 
       if (matchedAccount?._id) {
         await WhatsAppAccount.updateOne(
-          { _id: matchedAccount._id },
-          { $set: { lastWebhookAt: new Date(), lastSyncAt: new Date(), webhookSubscribed: true, status: 'active' } }
+          { _id: matchedAccount._id, numberClaimed: true, status: { $ne: 'disconnected' } },
+          { $set: { lastWebhookAt: new Date(), lastSyncAt: new Date(), webhookSubscribed: true } }
         );
       }
     }

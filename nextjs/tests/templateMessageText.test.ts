@@ -11,10 +11,21 @@ vi.mock('axios', () => ({
   default: { get: (...args: any[]) => axiosGet(...args), post: (...args: any[]) => axiosPost(...args) },
 }));
 
+const loadWhatsAppSender = vi.fn();
+const reserveWhatsAppSendQuota = vi.fn();
+vi.mock('@/lib/services/whatsappAccountService', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/services/whatsappAccountService')>(),
+  loadWhatsAppSender,
+}));
+vi.mock('@/lib/whatsapp/outboundQuota', () => ({ reserveWhatsAppSendQuota }));
+
 const messageCreate = vi.fn();
+const messageExists = vi.fn();
+vi.mock('@/lib/services/auditLogService', () => ({ recordAuditEvent: vi.fn() }));
 vi.mock('@/lib/models/Message', () => ({
   default: {
     create: (...args: any[]) => messageCreate(...args),
+    exists: (...args: any[]) => messageExists(...args),
     findOne: () => ({ lean: async () => null }),
   },
 }));
@@ -59,7 +70,10 @@ const givenTemplateLookupReturns = (templates: any[]) => {
 };
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
+  loadWhatsAppSender.mockResolvedValue(accountContext);
+  reserveWhatsAppSendQuota.mockResolvedValue(undefined);
+  messageExists.mockResolvedValue(null);
   clearTemplateDefinitionCache();
   messageCreate.mockImplementation(async (payload: any) => ({ ...payload, toObject: () => payload }));
   axiosPost.mockResolvedValue({ data: { messages: [{ id: 'wamid.1' }] } });
@@ -135,6 +149,31 @@ describe('what a template send stores in the inbox', () => {
     expect(saved.message).toBe(saved.body);
     expect(saved.text).toBe(saved.body);
     expect(saved.body).not.toBe('order_ready');
+  });
+
+  it('blocks dispatch when the sender is disconnected during the quota check', async () => {
+    loadWhatsAppSender.mockResolvedValueOnce(accountContext).mockRejectedValueOnce(new Error('disconnected'));
+    await expect(dispatchTemplateMessage({
+      accountContext, userId: 'user-1', to: '919372333633', templateName: 'order_ready',
+    })).rejects.toThrow('disconnected');
+    expect(axiosPost).not.toHaveBeenCalled();
+  });
+
+  it('blocks dispatch when it cannot reserve quota', async () => {
+    reserveWhatsAppSendQuota.mockRejectedValueOnce(new Error('quota unavailable'));
+    await expect(dispatchTemplateMessage({
+      accountContext, userId: 'user-1', to: '919372333633', templateName: 'order_ready',
+    })).rejects.toThrow('quota unavailable');
+    expect(axiosPost).not.toHaveBeenCalled();
+  });
+
+  it('blocks a template send after an opt-out on that number', async () => {
+    messageExists.mockResolvedValueOnce({ _id: 'stop' });
+    await expect(dispatchTemplateMessage({
+      accountContext, userId: 'user-1', to: '919372333633', templateName: 'order_ready',
+    })).rejects.toThrow('opted out');
+    expect(messageExists).toHaveBeenCalledWith(expect.objectContaining({ whatsappAccountId: 'acct-1' }));
+    expect(axiosPost).not.toHaveBeenCalled();
   });
 
   it('keeps the template it came from, so a rendered row stays traceable', async () => {

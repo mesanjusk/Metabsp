@@ -1,3 +1,4 @@
+import { createWebhookAgent, parseWebhookDestination } from './webhookEgress';
 import axios from 'axios';
 import crypto from 'crypto';
 import WebhookDestination from '../models/WebhookDestination';
@@ -47,28 +48,41 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const WEBHOOK_FORWARD_RETRY_DELAYS_MS = [5000, 15000];
 
-async function postToWebhookDestination(dest: any, payload: unknown, body: string, signature: string) {
-  let lastError: any = null;
+async function postToWebhookDestination(dest: any, body: string, signature: string) {
+  let url: URL;
+  try {
+    url = parseWebhookDestination(dest.url);
+  } catch {
+    return { ok: false as const, error: 'Invalid webhook destination' };
+  }
+
   for (let attempt = 0; attempt <= WEBHOOK_FORWARD_RETRY_DELAYS_MS.length; attempt += 1) {
     try {
-      await axios.post(dest.url, payload, {
-        timeout: 8000,
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Metabsp-Event': 'message.received',
-          'X-Metabsp-Signature-256': signature,
-        },
-      });
+      const httpsAgent = await createWebhookAgent(url);
+      try {
+        await axios.post(url.href, body, {
+          httpsAgent,
+          proxy: false,
+          maxRedirects: 0,
+          maxContentLength: 64 * 1024,
+          timeout: 8000,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Metabsp-Event': 'message.received',
+            'X-Metabsp-Signature-256': signature,
+          },
+        });
+      } finally {
+        httpsAgent.destroy();
+      }
       return { ok: true as const };
-    } catch (err: any) {
-      lastError = err;
+    } catch {
       const delay = WEBHOOK_FORWARD_RETRY_DELAYS_MS[attempt];
       if (delay === undefined) break;
-      logger.warn(`[webhook-destinations] attempt ${attempt + 1} failed for ${dest.url} (${err.message}), retrying in ${delay}ms`);
       await sleep(delay);
     }
   }
-  return { ok: false as const, error: lastError };
+  return { ok: false as const, error: 'Webhook delivery failed' };
 }
 
 export async function deliverToDestinations(destinations: any[], payload: unknown) {
@@ -79,15 +93,15 @@ export async function deliverToDestinations(destinations: any[], payload: unknow
   await Promise.allSettled(
     destinations.map(async (dest) => {
       const signature = 'sha256=' + crypto.createHmac('sha256', dest.secret).update(body).digest('hex');
-      const result = await postToWebhookDestination(dest, payload, body, signature);
+      const result = await postToWebhookDestination(dest, body, signature);
 
       if (result.ok) {
         await WebhookDestination.updateOne({ _id: dest._id }, { $set: { lastAttemptAt: new Date(), lastStatus: 'success', lastError: '' } });
       } else {
-        logger.error('[webhook-destinations] forward failed after retries:', dest.url, result.error?.message);
+        logger.error('[webhook-destinations] forward failed after retries:', String(dest._id), result.error);
         await WebhookDestination.updateOne(
           { _id: dest._id },
-          { $set: { lastAttemptAt: new Date(), lastStatus: 'failed', lastError: result.error?.message || 'Unknown error' } }
+          { $set: { lastAttemptAt: new Date(), lastStatus: 'failed', lastError: result.error } }
         );
       }
     })

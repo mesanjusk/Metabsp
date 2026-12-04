@@ -5,6 +5,7 @@ const orgSchema = new Schema(
   {
     name: { type: String, required: true, trim: true },
     mobile: { type: String, required: true, unique: true, trim: true },
+    whatsappOutboundPaused: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
     planCode: { type: String, enum: ['trial', 'starter', 'growth', 'enterprise'], default: 'trial' },
     planStatus: { type: String, enum: ['trialing', 'active', 'past_due', 'canceled'], default: 'trialing' },

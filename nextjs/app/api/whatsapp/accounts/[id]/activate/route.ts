@@ -3,7 +3,6 @@ import { connectDB } from '@/lib/db/mongo';
 import { requireAuth } from '@/lib/auth/session';
 import { errorResponse } from '@/lib/http/errorResponse';
 import WhatsAppAccount from '@/lib/models/WhatsAppAccount';
-import { assertPhoneNumberAvailable } from '@/lib/services/whatsappAccountService';
 import { sanitizeAccount } from '@/lib/whatsapp/connect';
 import AppError from '@/lib/utils/AppError';
 
@@ -17,9 +16,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const account: any = await WhatsAppAccount.findOne({ _id: id, userId: authed.id });
     if (!account) throw new AppError('Account not found', 404);
 
-    const wasDisconnected = account.status === 'disconnected';
-    if (wasDisconnected) {
-      await assertPhoneNumberAvailable({ phoneNumberId: account.phoneNumberId, userId: authed.id, excludeAccountId: account._id });
+    if (account.status === 'disconnected' || !account.numberClaimed) {
+      throw new AppError('Reconnect the WhatsApp number before selecting it.', 409);
     }
 
     await WhatsAppAccount.updateMany({ userId: authed.id, _id: { $ne: account._id } }, { $set: { isActive: false } });
@@ -27,8 +25,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     let updated;
     try {
       updated = await WhatsAppAccount.findOneAndUpdate(
-        { _id: account._id, userId: authed.id },
-        { $set: { isActive: true, numberClaimed: true, ...(wasDisconnected ? { status: 'active' } : {}) } },
+        { _id: account._id, userId: authed.id, status: { $ne: 'disconnected' }, numberClaimed: true },
+        { $set: { isActive: true } },
         { new: true }
       );
     } catch (error: any) {

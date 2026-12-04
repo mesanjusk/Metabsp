@@ -22,6 +22,9 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     existing.status = 'disconnected';
     existing.isActive = false;
     existing.numberClaimed = false;
+    existing.webhookSubscribed = false;
+    existing.set('metadata.remoteDisconnectStatus', 'review_required');
+    existing.set('metadata.localDisconnectedAt', new Date());
     await existing.save();
 
     if (wasActive) {
@@ -46,7 +49,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
       metadata: { phoneNumberId: existing.phoneNumberId },
     });
 
-    return NextResponse.json({ success: true, message: 'Account removed' });
+    return NextResponse.json({ success: true, message: 'Account removed', remoteDisconnectStatus: 'review_required' });
   } catch (error) {
     return errorResponse(error, 'Failed to remove account');
   }

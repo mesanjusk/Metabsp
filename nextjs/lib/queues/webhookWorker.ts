@@ -1,9 +1,11 @@
+import { connectDB } from '../db/mongo';
 import { Worker } from 'bullmq';
 import { getRedisConnection } from '../db/redis';
 import { processWebhookEnvelope } from '../whatsapp/webhookHandler';
 import logger from '../utils/logger';
 import { WEBHOOK_QUEUE_NAME } from './webhookQueue';
 import {
+  loadVerifiedWebhook,
   markDurableCompleted,
   markDurableFailed,
   markDurableProcessing,
@@ -25,9 +27,13 @@ export function startWebhookWorker({
     WEBHOOK_QUEUE_NAME,
     async (job) => {
       const durableId = String(job.data?.durableId || '');
-      if (durableId) await markDurableProcessing(durableId);
+      await connectDB();
+      const verified = durableId && await loadVerifiedWebhook(durableId);
+      if (!verified) throw new Error('Webhook requires a verified durable envelope');
+      if (verified.state === 'completed') return;
+      await markDurableProcessing(durableId);
       try {
-        const result = await processWebhookEnvelope(job.data?.envelope);
+        const result = await processWebhookEnvelope(verified.payload.envelope);
         if (durableId) await markDurableCompleted(durableId);
         return result;
       } catch (error) {

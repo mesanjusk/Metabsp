@@ -1,3 +1,4 @@
+import { loadWhatsAppSender, outboundAccountBinding } from '@/lib/services/whatsappAccountService';
 import { NextRequest, NextResponse } from 'next/server';
 import { connectDB } from '@/lib/db/mongo';
 import { requireAuth } from '@/lib/auth/session';
@@ -7,6 +8,7 @@ import { resolveCurrentWhatsAppAccountForUser } from '@/lib/whatsapp/currentAcco
 import {
   DurableQueuePendingError,
   enqueueBroadcastRecipients,
+  MAX_BROADCAST_RECIPIENTS,
   waitForJobResults,
 } from '@/lib/queues/whatsappSendQueue';
 import { normalizePhone } from '@/lib/whatsapp/dispatch';
@@ -112,6 +114,9 @@ export async function POST(req: NextRequest) {
     } = body || {};
 
     const incomingRecipients = Array.isArray(recipients) && recipients.length ? recipients : contacts;
+    if (!Array.isArray(incomingRecipients) || incomingRecipients.length > MAX_BROADCAST_RECIPIENTS) {
+      throw new AppError(`Broadcasts are limited to ${MAX_BROADCAST_RECIPIENTS} recipients`, 403);
+    }
     const normalizedRecipients = incomingRecipients
       .map((item: any) => (typeof item === 'string' ? item : item?.phone || item?.mobile || item?.number || ''))
       .map((item: string) => normalizePhone(item))
@@ -121,6 +126,9 @@ export async function POST(req: NextRequest) {
     if (!uniqueRecipients.length) throw new AppError('recipients must be a non-empty array', 400);
 
     const normalizedMessageType = String(messageType).toLowerCase();
+    if (normalizedMessageType !== 'text' && normalizedMessageType !== 'template') {
+      throw new AppError('Unsupported broadcast message type', 400);
+    }
     const resolvedBody = String(text || bodyField || '').trim();
     if (normalizedMessageType === 'text' && !resolvedBody) throw new AppError('Text message body is required', 400);
     if (normalizedMessageType === 'template' && !String(templateName || '').trim()) throw new AppError('templateName is required', 400);
@@ -141,6 +149,7 @@ export async function POST(req: NextRequest) {
       if (Number.isNaN(dueAt.getTime())) throw new AppError('scheduleAt must be a valid date and time', 400);
       if (dueAt.getTime() <= Date.now()) throw new AppError('scheduleAt must be in the future', 400);
 
+      const sender = await loadWhatsAppSender(authed.id, String(accountId));
       const record: any = await SmbRecord.create({
         userId: authed.id,
         kind: 'whatsapp_campaign',
@@ -152,6 +161,7 @@ export async function POST(req: NextRequest) {
         dueAt,
         data: {
           campaignId: finalCampaignId,
+          senderBinding: outboundAccountBinding(sender),
           whatsappAccountId: String(accountId),
           recipientCount: uniqueRecipients.length,
           recipients: uniqueRecipients,

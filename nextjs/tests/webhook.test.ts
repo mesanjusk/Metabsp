@@ -91,6 +91,21 @@ describe('Meta webhook — signature enforcement and fast acknowledgement', () =
     expect(enqueueWebhookEnvelope).not.toHaveBeenCalled();
   });
 
+  it('rejects unsigned requests even when the old bypass variable is false', async () => {
+    process.env.WHATSAPP_ENFORCE_WEBHOOK_SIGNATURE = 'false';
+    const res = await handleReceiveWebhook(post({ object: 'whatsapp_business_account', entry: [] }));
+    expect(res.status).toBe(403);
+    expect(ensureDurableQueueJob).not.toHaveBeenCalled();
+  });
+
+  it('does not enqueue a replay after the durable record completed', async () => {
+    ensureDurableQueueJob.mockResolvedValueOnce({ _id: 'webhook-test', state: 'completed' });
+    const body = { object: 'whatsapp_business_account', entry: [] };
+    const response = await handleReceiveWebhook(post(body, { 'x-hub-signature-256': sign(JSON.stringify(body)) }));
+    expect(await response.json()).toMatchObject({ duplicate: true });
+    expect(enqueueWebhookEnvelope).not.toHaveBeenCalled();
+  });
+
   it('rejects a payload signed with the wrong secret', async () => {
     const body = { object: 'whatsapp_business_account', entry: [] };
     const wrong = 'sha256=' + crypto.createHmac('sha256', 'not-the-secret').update(JSON.stringify(body)).digest('hex');
@@ -123,7 +138,7 @@ describe('Meta webhook — signature enforcement and fast acknowledgement', () =
     expect(ensureDurableQueueJob).toHaveBeenCalledWith({
       id: 'webhook-test',
       kind: 'webhook',
-      payload: body,
+      payload: { signatureVerified: true, envelope: body },
     });
     expect(enqueueWebhookEnvelope).toHaveBeenCalledWith(body, { durableId: 'webhook-test' });
   });
@@ -168,13 +183,13 @@ describe('Meta webhook — signature enforcement and fast acknowledgement', () =
     expect(Date.now() - startedAt).toBeLessThan(ENQUEUE_TIMEOUT_MS + 2000);
   });
 
-  it('asks Meta to retry when neither Mongo nor Redis can durably accept the payload', async () => {
+  it('asks Meta to retry when Mongo cannot persist a verified envelope', async () => {
     ensureDurableQueueJob.mockRejectedValueOnce(new Error('mongo down'));
-    enqueueWebhookEnvelope.mockRejectedValueOnce(new Error('redis down'));
     const body = { object: 'whatsapp_business_account', entry: [] };
 
     const res = await handleReceiveWebhook(post(body, { 'x-hub-signature-256': sign(JSON.stringify(body)) }));
     expect(res.status).toBe(503);
+    expect(enqueueWebhookEnvelope).not.toHaveBeenCalled();
     expect(await res.json()).toMatchObject({ received: false, retry: true });
   });
 });
