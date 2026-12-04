@@ -119,13 +119,19 @@ async function verifyRemoteArtifact(url: string, expectedSha256: string, expecte
 
 async function cloudBackupResources({ maxResults = 100 } = {}) {
   assertCloudinaryConfigured();
-  const result: any = await (cloudinary as any).api.resources({
-    resource_type: 'raw',
-    type: 'upload',
-    prefix: `${BACKUP_FOLDER}/verified-`,
-    max_results: Math.max(1, Math.min(100, maxResults)),
-    direction: 'desc',
-  });
+  let result: any;
+  try {
+    result = await (cloudinary as any).api.resources({
+      resource_type: 'raw',
+      type: 'upload',
+      prefix: `${BACKUP_FOLDER}/verified-`,
+      max_results: Math.max(1, Math.min(100, maxResults)),
+      direction: 'desc',
+    });
+  } catch {
+    // The Cloudinary SDK rejection can contain credential-bearing request options.
+    throw new Error('Cloudinary backup inventory is unavailable');
+  }
   return (Array.isArray(result?.resources) ? result.resources : [])
     .slice()
     .sort((a: any, b: any) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
@@ -157,8 +163,8 @@ async function pruneOldBackups() {
         invalidate: true,
       });
       removed += 1;
-    } catch (error: any) {
-      logger.warn(`[backup] Could not prune ${item.public_id}: ${error?.message || error}`);
+    } catch {
+      logger.warn('[backup] Could not prune a Cloudinary backup');
     }
   }
   return removed;
@@ -239,7 +245,7 @@ export async function runEncryptedCloudBackup() {
       documentCount: counters.documents,
       pruned,
     };
-  } catch (error: any) {
+  } catch {
     if (pendingRemotePublicId) {
       await (cloudinary as any).uploader.destroy(pendingRemotePublicId, {
         resource_type: 'raw',
@@ -249,7 +255,7 @@ export async function runEncryptedCloudBackup() {
     // Failure is intentionally not written to Mongo: this deployment is
     // already at the Atlas collection cap. Logs are the failure record, while
     // the Cloudinary "verified-" namespace is the durable success ledger.
-    throw error;
+    throw new Error('Encrypted Cloudinary backup failed');
   } finally {
     await Promise.all([
       fs.promises.rm(gzipPath, { force: true }).catch(() => undefined),

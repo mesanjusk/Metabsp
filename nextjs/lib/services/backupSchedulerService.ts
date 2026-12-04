@@ -26,9 +26,9 @@ export async function runScheduledBackup() {
 
   try {
     return await runEncryptedCloudBackup();
-  } catch (error: any) {
-    logger.error('[backup-scheduler] Encrypted off-host backup failed:', error?.message || error);
-    return { ran: true, error: error?.message || String(error) };
+  } catch {
+    logger.error('[backup-scheduler] Encrypted off-host backup failed');
+    return { ran: true, error: 'Encrypted off-host backup failed' };
   }
 }
 
@@ -44,8 +44,8 @@ export function startBackupScheduler({ intervalMs = POLL_INTERVAL_MS } = {}) {
       // the leader lock long enough that a second replica cannot start a
       // parallel full-database snapshot.
       ttlMs: 45 * 60 * 1000,
-    }).catch((error: any) =>
-      logger.error('[backup-scheduler] Scheduled run failed:', error?.message || error)
+    }).catch(() =>
+      logger.error('[backup-scheduler] Scheduled backup check failed')
     );
 
   // Do not wait 24 hours after a deploy before discovering backups are broken.
