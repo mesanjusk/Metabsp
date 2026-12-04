@@ -4,7 +4,7 @@ import { connectDB } from '../db/mongo';
 import SmbRecord from '../models/SmbRecord';
 
 export type DurableQueueKind = 'webhook' | 'whatsapp_send';
-export type DurableQueueState = 'pending' | 'queued' | 'processing' | 'completed' | 'failed';
+export type DurableQueueState = 'pending' | 'queued' | 'processing' | 'completed' | 'failed' | 'held';
 
 const STORAGE_KIND = 'system_durable_queue';
 
@@ -13,8 +13,8 @@ const COMPLETED_RETENTION_MS = Math.max(
   Number(process.env.DURABLE_QUEUE_COMPLETED_RETENTION_DAYS || 14) * 24 * 60 * 60 * 1000
 );
 
-export const durableWebhookId = (rawBody: string) =>
-  `webhook-${crypto.createHash('sha256').update(rawBody).digest('hex')}`;
+export const durableWebhookId = (rawBody: string | Buffer) =>
+  `webhook-${crypto.createHash('sha256').update('meta-webhook-verified-v1:').update(rawBody).digest('hex')}`;
 
 export const randomDurableSendId = () => `send-${crypto.randomUUID()}`;
 
@@ -98,6 +98,43 @@ export async function ensureDurableQueueJob({
   }
 }
 
+export async function loadVerifiedWebhook(id: string) {
+  const row = await SmbRecord.findOne({
+    _id: storageId(id), kind: STORAGE_KIND, reference: id, 'data.kind': 'webhook',
+    'data.payload.signatureVerified': true,
+  }).lean();
+  return toDurableJob(row);
+}
+
+export async function loadDurableSend(id: string) {
+  const row = await SmbRecord.findOne({
+    _id: storageId(id), kind: STORAGE_KIND, reference: id, 'data.kind': 'whatsapp_send',
+  }).lean();
+  return toDurableJob(row);
+}
+
+export async function holdDurableSend(id: string, reason: string) {
+  await SmbRecord.updateOne(
+    {
+      _id: storageId(id), kind: STORAGE_KIND, reference: id, 'data.kind': 'whatsapp_send',
+      status: { $ne: 'completed' }, 'data.outboundAttemptAt': { $exists: false },
+    },
+    { $set: { status: 'held', 'data.lastError': reason } }
+  );
+}
+
+export async function reserveDurableSendAttempt(id: string) {
+  const result = await SmbRecord.updateOne(
+    {
+      _id: storageId(id), kind: STORAGE_KIND, reference: id, 'data.kind': 'whatsapp_send',
+      status: { $nin: ['completed', 'held'] }, 'data.outboundAttemptAt': { $exists: false },
+    },
+    { $set: { status: 'processing', 'data.outboundAttemptAt': new Date() } },
+    { writeConcern: { w: 'majority' } }
+  );
+  return result.modifiedCount === 1;
+}
+
 export async function markDurableQueued(id: string) {
   await connectDB();
   await SmbRecord.updateOne(
@@ -174,6 +211,8 @@ const recoverableFilter = ({
   return {
     kind: STORAGE_KIND,
     dueAt: { $lte: now },
+    'data.outboundAttemptAt': { $exists: false },
+    $and: [{ $or: [{ 'data.kind': 'whatsapp_send' }, { 'data.payload.signatureVerified': true }] }],
     $or: [
       { status: 'pending' },
       {

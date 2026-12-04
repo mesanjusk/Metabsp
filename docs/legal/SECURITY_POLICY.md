@@ -25,7 +25,7 @@ WhatsApp access tokens are encrypted at rest using **AES-256-GCM** authenticated
 ## 3. Webhook authenticity
 
 - Inbound webhooks from Meta are verified using an **HMAC-SHA256 signature check** against the `X-Hub-Signature-256` header, computed over the raw request body using the configured Meta app secret, and compared using a **timing-safe comparison** (`crypto.timingSafeEqual`) to resist timing attacks (`backend/src/controllers/whatsappController.js`).
-- Signature enforcement is controlled by `WHATSAPP_ENFORCE_WEBHOOK_SIGNATURE`; when enabled, a webhook is rejected outright if the app secret is not configured or the signature is invalid/missing.
+- Both WhatsApp webhook endpoints reject requests if the app secret is missing or the raw-body signature is absent or invalid.
 - Outbound webhook events forwarded to a Business Customer's configured destination are themselves HMAC-SHA256 signed (`X-Metabsp-Signature-256` header) so the receiving system can verify authenticity, with retry-with-backoff on delivery failure.
 
 ## 4. Rate limiting

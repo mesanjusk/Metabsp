@@ -67,7 +67,7 @@ describe('inbound messages when the number is configured only in the environment
     expect(context?.accessToken).toBe('env-token');
   });
 
-  it('matches on the WABA id when the env names one', async () => {
+  it('rejects a WABA without an exact phone match', async () => {
     process.env.WHATSAPP_WABA_ID = REAL_WABA;
 
     const context: any = await loadWhatsAppAccountFromWebhookIdentifiers(
@@ -75,7 +75,7 @@ describe('inbound messages when the number is configured only in the environment
       { requireAccount: false }
     );
 
-    expect(context?.account?.userId).toBe(OWNER_ID);
+    expect(context).toBeNull();
   });
 
   it('does not claim a number the environment says nothing about', async () => {
@@ -87,6 +87,31 @@ describe('inbound messages when the number is configured only in the environment
     );
 
     expect(context).toBeNull();
+  });
+
+  it('rejects conflicting identifiers even when the phone is claimed', async () => {
+    findOne.mockReturnValue({
+      sort: () => ({
+        lean: async () => ({
+          _id: 'acct-1', userId: 'user-1', phoneNumberId: PHONE_NUMBER_ID,
+          wabaId: REAL_WABA, accessTokenEncrypted: 'cipher',
+        }),
+      }),
+    });
+    await expect(loadWhatsAppAccountFromWebhookIdentifiers(
+      { phoneNumberId: PHONE_NUMBER_ID, wabaId: '999999999999999' },
+      { requireAccount: false }
+    )).resolves.toBeNull();
+    expect(findOne).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not revive an unclaimed database number through the env fallback', async () => {
+    findOne.mockReturnValueOnce({ sort: () => ({ lean: async () => null }) });
+    findOne.mockReturnValueOnce({ sort: () => ({ lean: async () => ({ status: 'disconnected' }) }) });
+    await expect(loadWhatsAppAccountFromWebhookIdentifiers(
+      { phoneNumberId: PHONE_NUMBER_ID }, { requireAccount: false }
+    )).resolves.toBeNull();
+    expect(userFindOne).not.toHaveBeenCalled();
   });
 
   it('stays out of the way when a real account row matches', async () => {

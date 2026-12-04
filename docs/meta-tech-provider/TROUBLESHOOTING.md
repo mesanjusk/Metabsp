@@ -72,14 +72,10 @@ different times: `WHATSAPP_WEBHOOK_VERIFY_TOKEN` at verification,
 `META_APP_SECRET` on every delivery. A wrong app secret therefore looks
 perfect in the dashboard.
 
-- Every rejection is now logged — grep for `Webhook rejected` in the
-  server logs.
-- The delivery counters distinguish "Meta has never POSTed here" from "Meta
-  POSTs and we refuse it". Those are opposite problems: the first is a
-  Meta-side subscription, the second is `META_APP_SECRET`.
-- The app secret must belong to the **same Meta app** the callback URL is
-  registered under. Setting `WHATSAPP_ENFORCE_WEBHOOK_SIGNATURE=false` is a
-  way to confirm the diagnosis for a minute, never a fix to leave in place.
+- Check the webhook delivery counters for rejected signatures and missing
+  signing configuration.
+- Check that the configured app secret belongs to the Meta app that owns the
+  callback. Both webhook routes require a valid signature.
 
 ### 4. Something processes it
 

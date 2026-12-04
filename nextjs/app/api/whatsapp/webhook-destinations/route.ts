@@ -39,7 +39,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
     const { label = 'My project', url, isActive, entryKeyword, aliases, fanoutFallback } = body || {};
 
-    const urlError = validateUrl(url);
+    const urlError = await validateUrl(url);
     if (urlError) return NextResponse.json({ success: false, error: urlError }, { status: 400 });
 
     const account: any = await WhatsAppAccount.findOne({ userId: authed.id, isActive: true }).sort({ updatedAt: -1 });

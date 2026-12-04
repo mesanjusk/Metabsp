@@ -1,9 +1,16 @@
 import axios from 'axios';
+import { createHash } from 'crypto';
+import { Types } from 'mongoose';
 import AppError from '../utils/AppError';
+import ApiKey from '../models/ApiKey';
 import Message from '../models/Message';
 import CampaignMessageStatus from '../models/CampaignMessageStatus';
 import { emitNewMessage } from '../socket/emitter';
 import { validateWhatsAppConfig, classifyWhatsAppApiError } from '../services/whatsappHealthService';
+import { loadWhatsAppSender, outboundAccountBinding } from '../services/whatsappAccountService';
+import { checkWhatsApp24hWindow } from './twentyFourHourGuard';
+import { recordAuditEvent } from '../services/auditLogService';
+import { reserveWhatsAppSendQuota } from './outboundQuota';
 import { renderSentTemplate } from './templates';
 
 // Ported from backend/src/controllers/whatsappController.js (lines ~1-305):
@@ -41,30 +48,100 @@ const normalizeWhatsAppApiError = (error: any, fallbackMessage = 'WhatsApp API r
   return new AppError(fallbackMessage, 502);
 };
 
-export const callWhatsAppMessagesApi = async (payload: unknown, accountContext: any, { fallbackMessage }: { fallbackMessage?: string } = {}) => {
-  const { accessToken, graphVersion, phoneNumberId } = ensureWhatsAppMessagingConfig(accountContext);
+type DispatchCredential = { id: string; scope: 'api' | 'busy' };
+
+const callWhatsAppMessagesApi = async (
+  payload: { type: string; to: string; [key: string]: unknown },
+  accountContext: any,
+  userId: string,
+  { fallbackMessage, credential }: { fallbackMessage: string; credential?: DispatchCredential }
+) => {
+  if (!accountContext?.account?._id) throw new AppError('Connect a WhatsApp sender before dispatching', 403);
+  const accountId = String(accountContext.account._id);
+  const current = await loadWhatsAppSender(userId, accountId);
+  if (outboundAccountBinding(current) !== outboundAccountBinding(accountContext)) {
+    throw new AppError('WhatsApp sender changed. Review the message and try again.', 409);
+  }
+  const optedOut = await Message.exists({
+    whatsappAccountId: accountId,
+    direction: 'incoming',
+    from: { $in: [payload.to, `+${payload.to}`] },
+    type: 'text',
+    text: /^\s*(?:STOP|UNSUBSCRIBE)\s*$/i,
+  });
+  if (optedOut) throw new AppError('Recipient has opted out of WhatsApp messages', 403);
+
+  if (payload.type !== 'template') {
+    const window = await checkWhatsApp24hWindow({
+      messageType: payload.type, to: payload.to, whatsappAccountId: accountId,
+      userId: String(current.account.userId), exactRecipient: true,
+    });
+    if (!window.allowed) throw new AppError('WhatsApp customer service window has closed', 403);
+  }
+  await reserveWhatsAppSendQuota({
+    tenantId: String(current.account.tenantId || current.account.userId),
+    phoneNumberId: current.phoneNumberId,
+    apiKeyId: credential?.id,
+  });
+  const latest = await loadWhatsAppSender(userId, accountId);
+  if (outboundAccountBinding(latest) !== outboundAccountBinding(current)) {
+    throw new AppError('WhatsApp sender changed. Review the message and try again.', 409);
+  }
+  if (credential && !await ApiKey.exists({
+    _id: credential.id, userId, isActive: true,
+    ...(credential.scope === 'busy' ? { scope: 'busy', 'busyConfig.accountId': accountId } : { scope: { $in: ['api', null] } }),
+  })) throw new AppError('WhatsApp API key is no longer authorized', 403);
+  const { accessToken, graphVersion, phoneNumberId } = ensureWhatsAppMessagingConfig(latest);
+
+  const audit = {
+    userId,
+    tenantId: current.account.tenantId || null,
+    resource: 'whatsapp_account',
+    resourceId: accountId,
+    action: 'whatsapp.message.dispatch',
+  };
 
   try {
     const response = await axios.post(`https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`, payload, {
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
       timeout: 15000,
+      maxRedirects: 0,
+    });
+    await recordAuditEvent({
+      ...audit, metadata: { type: payload.type, apiKeyId: credential?.id, metaMessageId: response.data?.messages?.[0]?.id || '' },
     });
     return response.data;
   } catch (error) {
-    throw normalizeWhatsAppApiError(error, fallbackMessage || 'Failed to send WhatsApp message');
+    const upstream = normalizeWhatsAppApiError(error, fallbackMessage || 'Failed to send WhatsApp message');
+    await recordAuditEvent({ ...audit, outcome: 'failure', metadata: { type: payload.type, apiKeyId: credential?.id, status: upstream.statusCode } });
+    throw upstream;
   }
 };
 
 export const saveAndEmitMessage = async (payload: any) => {
-  if (payload.messageId) {
-    const existing = await Message.findOne({
-      messageId: payload.messageId,
-      ...(payload.whatsappAccountId ? { whatsappAccountId: payload.whatsappAccountId } : {}),
-    }).lean();
-    if (existing) return { message: existing, isDuplicate: true };
-  }
+  const scope = payload.whatsappAccountId
+    ? { whatsappAccountId: payload.whatsappAccountId }
+    : { whatsappAccountId: null, userId: payload.userId };
+  const key = payload.messageId ? { ...scope, messageId: payload.messageId } : null;
+  const existing = key ? await Message.findOne(key).lean() : null;
+  if (existing) return { message: existing, isDuplicate: true };
 
-  const savedMessage: any = await Message.create(payload);
+  // The built-in unique _id index closes the race between worker deliveries
+  // without requiring a unique index migration over legacy message rows.
+  const _id = key ? new Types.ObjectId(createHash('sha256').update(JSON.stringify([
+    String(payload.whatsappAccountId || ''), String(scope.whatsappAccountId ? '' : payload.userId || ''),
+    String(payload.messageId),
+  ])).digest('hex').slice(0, 24)) : undefined;
+  let savedMessage: any;
+  try {
+    savedMessage = await Message.create({ ...payload, ...(_id ? { _id } : {}) });
+  } catch (error: any) {
+    if (key && error?.code === 11000) {
+      const winner = await Message.findOne(key).lean();
+      if (winner) return { message: winner, isDuplicate: true };
+    }
+    throw error;
+  }
 
   // A coexistence history backfill saves up to 180 days of already-delivered
   // chats one message at a time. Emitting `new_message` for each would fire
@@ -81,12 +158,14 @@ export const saveAndEmitMessage = async (payload: any) => {
 export const dispatchTextMessage = async ({
   accountContext,
   userId,
+  credential,
   to,
   body,
   campaignId = '',
 }: {
   accountContext: any;
   userId: string;
+  credential?: DispatchCredential;
   to: string;
   body: string;
   campaignId?: string;
@@ -97,7 +176,8 @@ export const dispatchTextMessage = async ({
   const data = await callWhatsAppMessagesApi(
     { messaging_product: 'whatsapp', to: normalizedTo, type: 'text', text: { body } },
     accountContext,
-    { fallbackMessage: 'Failed to send WhatsApp text message' }
+    userId,
+    { fallbackMessage: 'Failed to send WhatsApp text message', credential }
   );
 
   const messageId = data?.messages?.[0]?.id || '';
@@ -132,6 +212,7 @@ export const dispatchTextMessage = async ({
 export const dispatchTemplateMessage = async ({
   accountContext,
   userId,
+  credential,
   to,
   templateName,
   language = 'en_US',
@@ -140,6 +221,7 @@ export const dispatchTemplateMessage = async ({
 }: {
   accountContext: any;
   userId: string;
+  credential?: DispatchCredential;
   to: string;
   templateName: string;
   language?: string;
@@ -157,7 +239,8 @@ export const dispatchTemplateMessage = async ({
       template: { name: templateName, language: { code: language }, components },
     },
     accountContext,
-    { fallbackMessage: 'Failed to send WhatsApp template message' }
+    userId,
+    { fallbackMessage: 'Failed to send WhatsApp template message', credential }
   );
 
   const messageId = data?.messages?.[0]?.id || '';
@@ -204,6 +287,7 @@ export const dispatchTemplateMessage = async ({
 export const dispatchMediaMessage = async ({
   accountContext,
   userId,
+  credential,
   to,
   type,
   link,
@@ -212,6 +296,7 @@ export const dispatchMediaMessage = async ({
 }: {
   accountContext: any;
   userId: string;
+  credential?: DispatchCredential;
   to: string;
   type: string;
   link: string;
@@ -228,7 +313,7 @@ export const dispatchMediaMessage = async ({
     [type]: { link, ...(caption ? { caption } : {}), ...(filename && type === 'document' ? { filename } : {}) },
   };
 
-  const data = await callWhatsAppMessagesApi(payload, accountContext, { fallbackMessage: 'Failed to send WhatsApp media message' });
+  const data = await callWhatsAppMessagesApi(payload, accountContext, userId, { fallbackMessage: 'Failed to send WhatsApp media message', credential });
 
   const messageId = data?.messages?.[0]?.id || '';
   await saveAndEmitMessage({

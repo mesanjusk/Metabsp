@@ -30,15 +30,25 @@ export const isMediaMirrorTooLargeError = (error: any) =>
 
 export const fetchMediaMetadata = async ({
   mediaId,
+  phoneNumberId,
   accessToken,
   graphVersion = getGraphApiVersion(),
 }: {
   mediaId: string;
+  phoneNumberId?: string;
   accessToken: string;
   graphVersion?: string;
 }) => {
+  if (!/^\d+$/.test(mediaId) || !/^v\d+\.\d+$/.test(graphVersion) ||
+      (phoneNumberId && !/^\d+$/.test(phoneNumberId))) throw new Error('Invalid WhatsApp media identifiers');
   const url = `https://graph.facebook.com/${graphVersion}/${mediaId}`;
-  const response = await axios.get(url, { headers: buildAuthHeaders(accessToken), timeout: 30000 });
+  const response = await axios.get(url, {
+    headers: buildAuthHeaders(accessToken),
+    params: phoneNumberId ? { phone_number_id: phoneNumberId } : undefined,
+    timeout: 30000,
+    maxRedirects: 0,
+    proxy: false,
+  });
 
   return {
     url: response.data?.url || '',
@@ -57,7 +67,14 @@ export const downloadMediaBinary = async ({
   accessToken: string;
   maxBytes?: number;
 }) => {
-  const response = await axios.get(mediaUrl, {
+  const url = new URL(mediaUrl);
+  if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+      !['graph.facebook.com', 'lookaside.fbsbx.com'].includes(url.hostname)) {
+    throw new Error('Invalid Meta media download origin');
+  }
+  const response = await axios.get(url.href, {
+    maxRedirects: 0,
+    proxy: false,
     headers: buildAuthHeaders(accessToken),
     responseType: 'arraybuffer',
     timeout: 60000,
@@ -103,16 +120,18 @@ export const uploadBufferToCloudinary = ({
 
 export const uploadWhatsAppMediaToCloudinary = async ({
   mediaId,
+  phoneNumberId,
   accessToken,
   graphVersion = getGraphApiVersion(),
   folder = 'whatsapp_media',
 }: {
   mediaId: string;
+  phoneNumberId?: string;
   accessToken: string;
   graphVersion?: string;
   folder?: string;
 }) => {
-  const metadata = await fetchMediaMetadata({ mediaId, accessToken, graphVersion });
+  const metadata = await fetchMediaMetadata({ mediaId, phoneNumberId, accessToken, graphVersion });
   if (!metadata.url) throw new Error(`Missing media URL for mediaId=${mediaId}`);
 
   const advertisedSize = Number(metadata.fileSize || 0);

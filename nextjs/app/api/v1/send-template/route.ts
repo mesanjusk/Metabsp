@@ -24,6 +24,7 @@ export const POST = withApiKeyAccount('send-template', async ({ principal, accou
     const data = await dispatchTemplateMessage({
       accountContext,
       userId: principal.userId,
+      credential: { id: principal.apiKeyId, scope: 'api' },
       to: phone,
       templateName,
       language: String(body?.language || 'en_US'),

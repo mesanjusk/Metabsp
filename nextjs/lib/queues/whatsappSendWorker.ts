@@ -1,14 +1,16 @@
 import { Worker } from 'bullmq';
 import { getRedisConnection } from '../db/redis';
 import { connectDB } from '../db/mongo';
-import { loadAccountContextById } from '../services/whatsappAccountService';
+import { loadWhatsAppSender, outboundAccountBinding } from '../services/whatsappAccountService';
 import { dispatchTextMessage, dispatchTemplateMessage } from '../whatsapp/dispatch';
 import logger from '../utils/logger';
 import { QUEUE_NAME } from './whatsappSendQueue';
 import {
   markDurableCompleted,
   markDurableFailed,
-  markDurableProcessing,
+  loadDurableSend,
+  holdDurableSend,
+  reserveDurableSendAttempt,
 } from '../services/durableQueueJournal';
 
 /**
@@ -23,22 +25,48 @@ import {
  * must both be up for messaging to work.
  */
 export async function processSendJob(job: any) {
-  const { accountId, userId, to, messageType, body, templateName, language, components, campaignId, durableId } = job.data;
+  await connectDB();
+  const durableId = String(job.data?.durableId || '');
+  const durable = durableId ? await loadDurableSend(durableId) : null;
+  if (durable?.state === 'completed') return { durableCompleted: true };
 
-  if (durableId) await markDurableProcessing(String(durableId));
+  if (durable?.state === 'held') throw new Error('Queued WhatsApp send is held for review');
+  const hold = async (reason: string): Promise<never> => {
+    if (durable) await holdDurableSend(durableId, reason);
+    throw new Error(reason);
+  };
+  const payload = durable?.payload;
+  if (!payload?.senderBinding || !payload.accountId || !payload.userId) {
+    return hold('Queued WhatsApp send requires review and reauthorization');
+  }
+  const { accountId, userId, to, messageType, body, templateName, language, components, campaignId, senderBinding } = payload;
+  if (messageType !== 'text' && messageType !== 'template') {
+    return hold('Unsupported queued WhatsApp message type');
+  }
+  const accountContext = await loadWhatsAppSender(userId, accountId).catch((error) => {
+    if (error?.statusCode === 403 || error?.statusCode === 404) {
+      return hold('Queued WhatsApp sender is unavailable or no longer authorized');
+    }
+    throw error;
+  });
+  if (outboundAccountBinding(accountContext) !== senderBinding) {
+    return hold('Queued WhatsApp sender changed and requires reauthorization');
+  }
+  if (!await reserveDurableSendAttempt(durableId)) {
+    throw new Error('Queued WhatsApp send already attempted and requires reconciliation');
+  }
 
   try {
-    await connectDB();
-    const accountContext = await loadAccountContextById(accountId);
-
-    const result = String(messageType).toLowerCase() === 'template'
+    const result = messageType === 'template'
       ? await dispatchTemplateMessage({ accountContext, userId, to, templateName, language, components, campaignId })
       : await dispatchTextMessage({ accountContext, userId, to, body, campaignId });
 
-    if (durableId) await markDurableCompleted(String(durableId));
+    await markDurableCompleted(durableId);
     return result;
   } catch (error) {
-    if (durableId) await markDurableFailed(String(durableId), error);
+    // A crash, timeout or local persistence failure may follow acceptance by
+    // Meta. Keep the reservation and require reconciliation before resending.
+    await markDurableFailed(durableId, new Error('Reserved WhatsApp attempt requires reconciliation'));
     throw error;
   }
 }
@@ -54,9 +82,9 @@ export function startWhatsAppSendWorker({ concurrency = Number(process.env.SEND_
     concurrency,
   });
 
-  worker.on('failed', (job, error) => {
+  worker.on('failed', (job) => {
     logger.warn(
-      `[whatsapp-send-worker] Job ${job?.id} (recipient ${job?.data?.to}) failed (attempt ${job?.attemptsMade}/${job?.opts?.attempts}): ${error.message}`
+      `[whatsapp-send-worker] Job ${job?.id} failed (attempt ${job?.attemptsMade}/${job?.opts?.attempts})`
     );
   });
 

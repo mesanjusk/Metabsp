@@ -42,7 +42,7 @@ const identifiersFrom = (entry: any, value: any): Identifiers => {
   return {
     phoneNumberId: String(metadata.phone_number_id || ''),
     displayPhoneNumber: String(metadata.display_phone_number || ''),
-    wabaId: String(metadata.waba_id || entry?.id || ''),
+    wabaId: String(entry?.id || ''),
     businessAccountId: String(value?.business_account_id || ''),
   };
 };
@@ -66,6 +66,9 @@ export const extractCoexistenceEvents = (entries: any): CoexistenceEvents => {
 
       const value = change?.value || {};
       const ids = identifiersFrom(entry, value);
+
+      if (!ids.phoneNumberId || !ids.wabaId ||
+          (value.metadata?.waba_id && String(value.metadata.waba_id) !== ids.wabaId)) continue;
 
       if (field === 'smb_message_echoes') {
         for (const msg of Array.isArray(value?.message_echoes) ? value.message_echoes : []) {
@@ -138,15 +141,18 @@ const resolveAccountContext = async (ids: Identifiers) => {
 const mirrorEchoMedia = async ({
   messageDocId,
   mediaId,
+  phoneNumberId,
   accessToken,
 }: {
   messageDocId: unknown;
   mediaId: string;
+  phoneNumberId: string;
   accessToken: string;
 }) => {
   try {
     const uploaded = await uploadWhatsAppMediaToCloudinary({
       mediaId,
+      phoneNumberId,
       accessToken,
       graphVersion: getGraphApiVersion(),
     });
@@ -207,7 +213,7 @@ const touchContact = async ({
 
   try {
     await Contact.findOneAndUpdate(
-      { phone, ...(account?.userId ? { userId: account.userId } : {}) },
+      { phone, userId: account.userId, whatsappAccountId: account._id || null },
       {
         $setOnInsert: {
           phone,
@@ -285,6 +291,7 @@ const saveCoexistenceMessage = async ({
     await mirrorEchoMedia({
       messageDocId: (savedMessage as any)?._id,
       mediaId: parsed.mediaId,
+      phoneNumberId: ids.phoneNumberId,
       accessToken,
     });
   }
@@ -302,6 +309,7 @@ export const processEchoes = async (echoes: CoexistenceEvents['echoes']) => {
     try {
       const context = await resolveAccountContext(echo);
       const account = context?.account || null;
+      if (!account?.userId) continue;
       const result = await saveCoexistenceMessage({
         account,
         accessToken: context?.accessToken || '',
@@ -367,6 +375,7 @@ export const processHistoryChunks = async (chunks: CoexistenceEvents['historyChu
   for (const chunk of chunks) {
     try {
       const account = (await resolveAccountContext(chunk))?.account || null;
+      if (!account?.userId) continue;
       const businessPhone = normalizePhone(chunk.displayPhoneNumber || chunk.phoneNumberId);
       let imported = 0;
 
@@ -453,12 +462,13 @@ export const processStateSyncs = async (stateSyncs: CoexistenceEvents['stateSync
       if (!phone) continue;
 
       const account = (await resolveAccountContext(sync))?.account || null;
+      if (!account?.userId) continue;
       const action = String(item.action || 'add').toLowerCase();
       const name = String(contact.full_name || contact.first_name || '').trim();
 
       if (action === 'remove' || action === 'delete') {
         await Contact.updateOne(
-          { phone, ...(account?.userId ? { userId: account.userId } : {}) },
+          { phone, userId: account.userId, whatsappAccountId: account._id || null },
           { $set: { 'customFields.coexistenceRemovedAt': new Date() } }
         );
       } else {

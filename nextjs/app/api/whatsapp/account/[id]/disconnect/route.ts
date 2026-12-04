@@ -19,8 +19,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
     existing.status = 'disconnected';
     existing.isActive = false;
-    existing.webhookSubscribed = false;
     existing.numberClaimed = false;
+    existing.webhookSubscribed = false;
+    existing.set('metadata.remoteDisconnectStatus', 'review_required');
+    existing.set('metadata.localDisconnectedAt', new Date());
     await existing.save();
 
     recordAuditEvent({

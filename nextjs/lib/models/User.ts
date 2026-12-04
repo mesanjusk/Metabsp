@@ -56,6 +56,7 @@ const userSchema = new Schema(
       volunteerAssignments: { type: Number, default: 0 },
       teamAssignments: { type: Number, default: 0 },
     },
+    whatsappOutboundPaused: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
     magicToken: { type: String },
     magicTokenExpire: { type: Date },

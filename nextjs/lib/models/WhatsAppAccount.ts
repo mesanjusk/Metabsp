@@ -34,6 +34,11 @@ const whatsappAccountSchema = new Schema(
     webhookSubscribed: { type: Boolean, default: false },
     numberClaimed: { type: Boolean, default: true },
     isActive: { type: Boolean, default: true, index: true },
+    outboundPause: {
+      paused: { type: Boolean, default: false },
+      actorId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+      changedAt: { type: Date, default: null },
+    },
     connectedAt: { type: Date, default: Date.now },
     lastSyncAt: { type: Date, default: null },
     lastWebhookAt: { type: Date, default: null },

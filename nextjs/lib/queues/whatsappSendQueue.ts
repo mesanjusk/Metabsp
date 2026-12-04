@@ -1,3 +1,5 @@
+import AppError from '../utils/AppError';
+import { loadWhatsAppSender, outboundAccountBinding } from '../services/whatsappAccountService';
 import { Queue, QueueEvents } from 'bullmq';
 import { getRedisConnection } from '../db/redis';
 import {
@@ -15,6 +17,8 @@ import {
 // Same QUEUE_NAME, same job shape as the original so the unchanged worker
 // on the always-on host can process jobs enqueued from here without any
 // change on its side.
+export const MAX_BROADCAST_RECIPIENTS = 50;
+
 export const QUEUE_NAME = 'whatsapp-broadcast-send';
 
 let queue: Queue | null = null;
@@ -89,7 +93,15 @@ export async function enqueueBroadcastRecipients({
   language,
   components,
   campaignId,
-}: Omit<JobDataInput, 'to'> & { recipients: string[] }) {
+  expectedSenderBinding,
+}: Omit<JobDataInput, 'to'> & { recipients: string[]; expectedSenderBinding?: string }) {
+  if (!recipients.length || recipients.length > MAX_BROADCAST_RECIPIENTS) {
+    throw new AppError('Broadcast exceeds the recipient limit', 403);
+  }
+  const senderBinding = outboundAccountBinding(await loadWhatsAppSender(userId, accountId));
+  if (expectedSenderBinding && expectedSenderBinding !== senderBinding) {
+    throw new AppError('Scheduled WhatsApp sender changed and requires reauthorization', 409);
+  }
   const q = getQueue();
   const stableCampaignKey = campaignId
     ? [String(accountId), String(userId), String(campaignId)].join('_').replace(/[^a-zA-Z0-9_-]/g, '')
@@ -105,7 +117,7 @@ export async function enqueueBroadcastRecipients({
       const journal: any = await ensureDurableQueueJob({
         id: durableId,
         kind: 'whatsapp_send',
-        payload: data,
+        payload: { ...data, senderBinding },
         availableAt: new Date(),
       });
       return { data, durableId, completed: journal?.state === 'completed' };
@@ -164,7 +176,8 @@ export async function enqueueBroadcastRecipients({
 // for broadcast sends — no new worker/queue needed.
 export async function enqueueDelayedReply(data: JobDataInput, delayMs: number) {
   const q = getQueue();
-  const payload = buildJobData(data);
+  const senderBinding = outboundAccountBinding(await loadWhatsAppSender(data.userId, data.accountId));
+  const payload = { ...buildJobData(data), senderBinding };
   const durableId = randomDurableSendId();
   const delay = Math.max(0, delayMs);
   const availableAt = new Date(Date.now() + delay);

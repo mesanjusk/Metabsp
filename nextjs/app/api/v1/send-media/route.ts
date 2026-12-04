@@ -68,6 +68,7 @@ export const POST = withApiKeyAccount('send-media', async ({ principal, accountC
     const data = await dispatchMediaMessage({
       accountContext,
       userId: principal.userId,
+      credential: { id: principal.apiKeyId, scope: 'api' },
       to: phone,
       type,
       link,

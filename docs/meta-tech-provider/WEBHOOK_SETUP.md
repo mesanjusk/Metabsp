@@ -47,12 +47,9 @@ else runs:
 X-Hub-Signature-256: sha256=<hex-hmac-of-raw-body-using-META_APP_SECRET>
 ```
 
-`receiveWebhook` computes the expected signature over `req.rawBody` (the
-raw bytes, captured by an `express.json({verify: ...})` hook in
-`src/app.js` — signature verification would silently break if this raw
-capture were ever removed) and compares using `crypto.timingSafeEqual`.
-Enforcement is on by default; `WHATSAPP_ENFORCE_WEBHOOK_SIGNATURE=false`
-disables it (development only — never in production).
+The Next.js handler computes the HMAC over the unmodified request bytes and
+compares it in constant time. Missing secrets and missing or invalid
+signatures return 403. Both WhatsApp webhook routes enforce this check.
 
 ## Multi-product webhook URLs
 
@@ -66,21 +63,13 @@ differently-shaped payload as WhatsApp data.
 
 Meta expects a fast `200` and will retry deliveries that don't get one
 promptly — and eventually disables a subscription that keeps timing out.
-`handleReceiveWebhook` therefore does exactly two things before answering:
-verifies the HMAC signature, and puts the envelope on a durable BullMQ
-queue (`whatsapp-webhook-inbound`). The real work — media download and
-Cloudinary re-upload, destination fan-out, auto-reply and workflow
-matching — runs in `processWebhookEnvelope` on the queue worker, where it
-survives a restart because it was persisted before the ack was sent.
-
-If the enqueue fails **or does not answer within
-`WEBHOOK_ENQUEUE_TIMEOUT_MS` (default 2500ms)**, the payload is processed
-inline instead of being dropped: a slow ack is recoverable, a lost customer
-message is not. The timeout is not tuning. The shared Redis connection sets
-`maxRetriesPerRequest: null` with ioredis's offline queue on, so a command
-issued while Redis is unreachable is buffered and retried forever rather
-than rejecting — the fallback was written for a Redis outage and was the
-one thing a Redis outage could not trigger.
+The receiver verifies the signature and journals the verified envelope in
+MongoDB before acknowledging it. The BullMQ worker loads that journal
+record before processing messages, downloads, and automation. If Redis is
+unavailable, the replay scheduler requeues verified envelopes from MongoDB.
+If MongoDB cannot persist the envelope, the endpoint returns 503 so Meta
+can retry. A phone-bearing event must match the claimed Phone Number ID
+and the WABA ID from the signed event.
 
 A queue with no consumer is the other half of this: if every replica runs
 with `RUN_BACKGROUND_JOBS=false`, deliveries are accepted, acknowledged

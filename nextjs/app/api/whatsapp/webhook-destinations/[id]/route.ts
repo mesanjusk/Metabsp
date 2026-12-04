@@ -22,7 +22,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     const { label, url, isActive, entryKeyword, aliases, fanoutFallback } = body || {};
 
     if (url !== undefined) {
-      const urlError = validateUrl(url);
+      const urlError = await validateUrl(url);
       if (urlError) return NextResponse.json({ success: false, error: urlError }, { status: 400 });
     }
 

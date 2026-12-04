@@ -50,6 +50,7 @@ export const POST = withApiKeyAccount('send-text', async ({ principal, accountCo
     const data = await dispatchTextMessage({
       accountContext,
       userId: principal.userId,
+      credential: { id: principal.apiKeyId, scope: 'api' },
       to: phone,
       body: text,
     });
