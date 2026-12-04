@@ -104,7 +104,7 @@ export async function GET(req: NextRequest) {
       const backupEnabled = String(process.env.ENABLE_SCHEDULED_BACKUPS || '').toLowerCase() === 'true';
       if (backupEnabled) {
         const backup = await withTimeout<any>(
-          hasRecentSuccessfulBackup(),
+          hasRecentSuccessfulBackup().catch(() => ({ ok: false, latest: null, ageHours: null })),
           2500,
           { ok: false, latest: null, ageHours: null },
         );

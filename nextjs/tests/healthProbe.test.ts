@@ -40,16 +40,19 @@ vi.mock('@/lib/db/redis', () => ({
   }),
 }));
 
-const backupState = vi.hoisted(() => ({ ok: true, ageHours: 1 }));
+const backupState = vi.hoisted(() => ({ ok: true, ageHours: 1, unavailable: false }));
 const durableQueueState = vi.hoisted(() => ({ recoverable: 0 }));
 const mongoCapacityState = vi.hoisted(() => ({ count: 100, limit: 500 }));
 
 vi.mock('@/lib/services/encryptedBackupService', () => ({
-  hasRecentSuccessfulBackup: async () => ({
-    ok: backupState.ok,
-    latest: backupState.ok ? { completedAt: new Date() } : null,
-    ageHours: backupState.ageHours,
-  }),
+  hasRecentSuccessfulBackup: async () => {
+    if (backupState.unavailable) throw new Error('Backup provider rejected the request');
+    return {
+      ok: backupState.ok,
+      latest: backupState.ok ? { completedAt: new Date() } : null,
+      ageHours: backupState.ageHours,
+    };
+  },
 }));
 
 vi.mock('@/lib/services/durableQueueJournal', () => ({
@@ -83,6 +86,7 @@ describe('health probe', () => {
     redisState.reachable = true;
     backupState.ok = true;
     backupState.ageHours = 1;
+    backupState.unavailable = false;
     durableQueueState.recoverable = 0;
     mongoCapacityState.count = 100;
     mongoCapacityState.limit = 500;
@@ -92,6 +96,17 @@ describe('health probe', () => {
     vi.stubEnv('REDIS_URL', 'redis://ci-health');
     vi.stubEnv('JWT_SECRET', 'ci-health-value');
     vi.stubEnv('WHATSAPP_TOKEN_ENCRYPTION_KEY', 'ci-health-key');
+  });
+
+  it('reports a rejected backup check as a structured strict health failure', async () => {
+    vi.stubEnv('ENABLE_SCHEDULED_BACKUPS', 'true');
+    vi.stubEnv('BACKUP_ENCRYPTION_KEY', 'configured');
+    backupState.unavailable = true;
+    const response = await call('https://example.test/api/health?strict=1');
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      alive: true, dbReady: true, redisReady: true, backupReady: false, backupAgeHours: null,
+    });
   });
 
   it('reports 200 with the database connected', async () => {
