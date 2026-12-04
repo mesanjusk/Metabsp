@@ -31,7 +31,9 @@ export async function POST(req: NextRequest) {
     await connectDB();
     const authed = await requireAuth(req);
     const selected = await resolveCurrentWhatsAppAccountForUser(authed.id);
-    if (!selected?.account?._id) throw new AppError('Connect a WhatsApp sender before creating a template', 403);
+    if (!selected || !('account' in selected) || !selected.account?._id) {
+      throw new AppError('Connect a WhatsApp sender before creating a template', 403);
+    }
     const accountId = String(selected.account._id);
     const accountContext = await loadWhatsAppSender(authed.id, accountId);
     if (String(accountContext.account.userId) !== authed.id || !accountContext.wabaId) {
