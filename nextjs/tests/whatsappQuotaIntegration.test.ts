@@ -40,6 +40,25 @@ describe.skipIf(!localMongo)('WhatsApp reservations with disposable MongoDB', ()
     await expect(reserve('15550001111', String(new mongoose.Types.ObjectId()))).resolves.toBeUndefined();
   });
 
+  it('reserves per-key limits without consuming another key or template allowance', async () => {
+    const tenantId = String(new mongoose.Types.ObjectId());
+    const apiKeyId = String(new mongoose.Types.ObjectId());
+    const now = new Date();
+    const phoneNumberId = '15550001113';
+    const reservations = await Promise.allSettled(
+      Array.from({ length: 20 }, () => reserveWhatsAppSendQuota({ tenantId, phoneNumberId, apiKeyId }, now))
+    );
+    expect(reservations.filter(({ status }) => status === 'fulfilled')).toHaveLength(15);
+    await expect(reserveWhatsAppSendQuota({
+      tenantId, phoneNumberId, apiKeyId: String(new mongoose.Types.ObjectId()),
+    }, now)).resolves.toBeUndefined();
+
+    const templates = await Promise.allSettled(
+      Array.from({ length: 6 }, () => reserveWhatsAppSendQuota({ tenantId, phoneNumberId, action: 'template_create' }, now))
+    );
+    expect(templates.filter(({ status }) => status === 'fulfilled')).toHaveLength(5);
+  });
+
   it('allows one worker to reserve an outbound attempt under contention', async () => {
     await ensureDurableQueueJob({ id: 'send-integration', kind: 'whatsapp_send', payload: {} });
     const claims = await Promise.all(
